@@ -137,12 +137,15 @@ fun TodayPane(
     val upcomingCards = groups.upcoming
     val pastCards = groups.past
     val historyCards = groups.history
-    val morningDigest = remember(currentCards, nowMillis) {
-        buildMorningDigest(currentCards, nowMillis)
-    }
-    val digestCardIds = morningDigest?.cardIds.orEmpty()
-    val remainingCurrentCards = remember(currentCards, digestCardIds) {
-        currentCards.filterNot { it.id in digestCardIds }
+    val hasMedicationCard = currentCards.any { it.kind == "medication" }
+    val visibleCurrentCards = remember(currentCards, hasMedicationCard) {
+        if (!hasMedicationCard) {
+            currentCards
+        } else {
+            currentCards.filterNot { card ->
+                card.kind == "task" && card.title.contains("吃药")
+            }
+        }
     }
     val reviewPeriod = remember(nowMillis) { todayReviewPeriod(nowMillis) }
     val completedReview = remember(todayCards, reviewPeriod.date) {
@@ -208,6 +211,14 @@ fun TodayPane(
                 todayViewModel.markRead(card)
                 onProcessMobileSignal(card.actionPromptForChat(), card.id)
             },
+            onConfirmMedication = if (card.kind == "medication") {
+                { slotIndex -> todayViewModel.confirmMedication(card, slotIndex) }
+            } else {
+                null
+            },
+            medicationConfirming = todayState.medicationConfirming.any {
+                it.startsWith("${card.id}:")
+            },
         )
     }
 
@@ -262,20 +273,7 @@ fun TodayPane(
                             body = stringResource(R.string.today_current_cards_body),
                         )
                     }
-                    morningDigest?.let { digest ->
-                        item(key = "today-morning-digest") {
-                            MorningBriefingCard(
-                                digest = digest,
-                                onOpenCard = { card ->
-                                    if (card.lifecycle == TodayCardLifecycle.UNREAD) {
-                                        todayViewModel.markRead(card)
-                                    }
-                                    selectedCardId = card.id
-                                },
-                            )
-                        }
-                    }
-                    items(remainingCurrentCards, key = { "today-card-${it.id}" }) { card ->
+                    items(visibleCurrentCards, key = { "today-card-${it.id}" }) { card ->
                         renderTodayCard(card, false)
                     }
                 }

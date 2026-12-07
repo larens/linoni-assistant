@@ -86,4 +86,61 @@ class TodayTrackingTest {
         assertNull(parseTodayTracking("{not-json"))
         assertNull(parseTodayTracking("""{"subject":"x","stage":""}"""))
     }
+
+    @Test
+    fun medicationPhasesBecomeActiveWhenTheirDoseTimeHasPassed() {
+        val tracking = requireNotNull(
+            parseTodayTracking(
+                """
+                {
+                  "subject": "每日服药",
+                  "stage": "已完成 0/3",
+                  "status": "waiting_user",
+                  "phases": [
+                    {"label": "第1次 08:40", "note": "待确认", "state": "active"},
+                    {"label": "第3次 12:30", "note": "待确认", "state": "upcoming"},
+                    {"label": "第2次 18:00", "note": "待确认", "state": "upcoming"}
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val morning = now
+        assertEquals(
+            TodayTrackingPhaseState.ACTIVE,
+            tracking.phases[0].resolvedState(morning, tracking.stage, tracking.status, tracking.subject),
+        )
+        assertEquals(
+            TodayTrackingPhaseState.UPCOMING,
+            tracking.phases[1].resolvedState(morning, tracking.stage, tracking.status, tracking.subject),
+        )
+
+        val night = LocalDateTime.of(2026, 11, 7, 22, 0)
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(
+            listOf(
+                TodayTrackingPhaseState.ACTIVE,
+                TodayTrackingPhaseState.ACTIVE,
+                TodayTrackingPhaseState.ACTIVE,
+            ),
+            tracking.phases.map {
+                it.resolvedState(night, tracking.stage, tracking.status, tracking.subject)
+            },
+        )
+        assertEquals("第2次 12:30", tracking.phases[1].displayLabel(1, tracking.subject))
+        assertEquals("第3次 18:00", tracking.phases[2].displayLabel(2, tracking.subject))
+    }
+
+    @Test
+    fun nonMedicationTrackingKeepsServerUpcomingState() {
+        val tracking = requireNotNull(parseTodayTracking(json))
+        val upcoming = tracking.phases[3]
+        assertEquals(
+            TodayTrackingPhaseState.UPCOMING,
+            upcoming.resolvedState(now, tracking.stage, tracking.status, tracking.subject),
+        )
+    }
 }

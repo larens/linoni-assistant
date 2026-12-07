@@ -1,5 +1,8 @@
 package com.octopmobile.app.ui.workbench
 
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,9 +43,11 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.LocalTaxi
+import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.TravelExplore
@@ -64,13 +69,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,15 +92,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import com.octopmobile.app.R
 import com.octopmobile.app.data.db.TodayCardEntity
 import com.octopmobile.app.data.remote.dto.TodayCardActionState
 import com.octopmobile.app.data.remote.dto.TodayFeedbackType
+import com.octopmobile.app.data.remote.dto.TodayTrackingDto
 import java.net.URI
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun TodayRecommendationCard(
@@ -102,8 +119,21 @@ internal fun TodayRecommendationCard(
     onSnooze: () -> Unit,
     onFeedback: (String) -> Unit,
     onClose: () -> Unit,
+    onConfirmMedication: ((Int) -> Unit)? = null,
+    medicationConfirming: Boolean = false,
 ) {
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val shareScope = rememberCoroutineScope()
+    val cardLayer = rememberGraphicsLayer()
+    val shareBackground = MaterialTheme.colorScheme.background
+    val captureCard = Modifier.drawWithContent {
+        cardLayer.record {
+            drawRect(shareBackground)
+            this@drawWithContent.drawContent()
+        }
+        drawLayer(cardLayer)
+    }
     val shape = RoundedCornerShape(22.dp)
     val calendar = remember(card.summary) {
         if (card.kind == "calendar") parseCalendarCardSummary(card.summary) else null
@@ -131,6 +161,12 @@ internal fun TodayRecommendationCard(
     val coffeeDetails = remember(card.kind, card.summary) {
         parseTodayCoffee(card)
     }
+    val dietDetails = remember(card.kind, card.summary) {
+        parseTodayDiet(card)
+    }
+    val dietReviewDetails = remember(card.kind, card.summary) {
+        parseTodayDietReview(card)
+    }
     val quickReply = remember(card.id, card.kind, card.summary, card.executionThreadId) {
         todayQuickReplySpec(card)
     }
@@ -154,6 +190,8 @@ internal fun TodayRecommendationCard(
             readingSummary != null ||
             rideDetails != null ||
             coffeeDetails != null ||
+            dietDetails != null ||
+            dietReviewDetails != null ||
             tracking != null
     val structuredHealthAdvice = structuredAdvice?.takeIf { card.kind == "health" }
     val structuredEmail = card.kind == "inbox" && hasStructuredAdvice
@@ -179,6 +217,7 @@ internal fun TodayRecommendationCard(
                 industrySignal != null ||
                 rideDetails != null ||
                 coffeeDetails != null ||
+                dietDetails != null ||
                 usageDetails != null ||
                 tracking != null -> emptyList()
             card.kind.isNewsCard() -> newsFacts.take(3)
@@ -193,11 +232,53 @@ internal fun TodayRecommendationCard(
     }
     var menuExpanded by remember(card.id) { mutableStateOf(false) }
     var replyExpanded by remember(card.id) { mutableStateOf(false) }
+    var captureForShare by remember(card.id) { mutableStateOf(false) }
     val opensFullNewsList = card.kind.isNewsCard() && newsFacts.size > facts.size
+    val shareCard: () -> Unit = {
+        shareScope.launch {
+            captureForShare = true
+            val imageUri = try {
+                withFrameNanos { }
+                withFrameNanos { }
+                if (cardLayer.size.width == 0 || cardLayer.size.height == 0) {
+                    null
+                } else {
+                    val bitmap = cardLayer.toImageBitmap().asAndroidBitmap()
+                    val file = writeTodayCardShareImage(context, bitmap)
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file,
+                    )
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                null
+            } finally {
+                captureForShare = false
+            }
+            if (imageUri == null) {
+                shareTodayCardText(context, card, nowMillis)
+                return@launch
+            }
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, imageUri)
+                putExtra(Intent.EXTRA_TEXT, todayCardShareText(card, nowMillis))
+                clipData = ClipData.newUri(context.contentResolver, "Today card", imageUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(send, context.getString(R.string.today_card_share)),
+            )
+        }
+        Unit
+    }
 
     if (calendar != null) {
         Box(
             modifier = Modifier
+                .then(captureCard)
                 .fillMaxWidth()
                 .clip(shape)
                 .background(
@@ -249,7 +330,9 @@ internal fun TodayRecommendationCard(
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier
+                                .size(30.dp)
+                                .alpha(if (captureForShare) 0f else 1f),
                         ) {
                             Icon(
                                 Icons.Filled.MoreHoriz,
@@ -265,6 +348,7 @@ internal fun TodayRecommendationCard(
                             onSnooze = onSnooze,
                             onFeedback = onFeedback,
                             onClose = onClose,
+                            onShare = shareCard,
                             sourceUrl = card.sourceUrl,
                             onOpenSource = { url -> uriHandler.openUri(url) },
                         )
@@ -322,7 +406,7 @@ internal fun TodayRecommendationCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!executionCompleted) {
+                    if (!executionCompleted && !captureForShare) {
                         Spacer(Modifier.width(8.dp))
                         CompactCalendarAction(
                             card = card,
@@ -335,6 +419,9 @@ internal fun TodayRecommendationCard(
                         )
                     }
                 }
+                if (captureForShare) {
+                    TodayCardShareSource()
+                }
             }
         }
         return
@@ -342,6 +429,7 @@ internal fun TodayRecommendationCard(
 
     Box(
         modifier = Modifier
+            .then(captureCard)
             .fillMaxWidth()
             .clip(shape)
             .background(
@@ -370,13 +458,13 @@ internal fun TodayRecommendationCard(
                     kind = card.kind,
                     accent = accent,
                     icon = when {
-                        tracking != null -> Icons.Filled.Flag
+                        tracking != null && card.kind != "medication" -> Icons.Filled.Flag
                         coffeeDetails != null -> Icons.Filled.LocalCafe
                         rideDetails != null -> Icons.Filled.LocalTaxi
                         else -> null
                     },
                     label = when {
-                        tracking != null -> tracking.stage
+                        tracking != null && card.kind != "medication" -> tracking.stage
                         hasPendingMail -> stringResource(R.string.today_card_pending_mail)
                         readingSummary != null -> stringResource(R.string.today_reading_category)
                         coffeeDetails != null -> stringResource(R.string.today_coffee_category)
@@ -421,7 +509,9 @@ internal fun TodayRecommendationCard(
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .alpha(if (captureForShare) 0f else 1f),
                     ) {
                         Icon(
                             Icons.Filled.MoreHoriz,
@@ -436,6 +526,7 @@ internal fun TodayRecommendationCard(
                         onSnooze = onSnooze,
                         onFeedback = onFeedback,
                         onClose = onClose,
+                        onShare = shareCard,
                         sourceUrl = card.sourceUrl,
                         onOpenSource = { url -> uriHandler.openUri(url) },
                     )
@@ -455,7 +546,10 @@ internal fun TodayRecommendationCard(
                 readingSummary == null &&
                 rideDetails == null &&
                 coffeeDetails == null &&
+                dietDetails == null &&
+                dietReviewDetails == null &&
                 usageDetails == null &&
+                card.kind != "medication" &&
                 summaryPreview.isNotBlank()
             ) {
                 Spacer(Modifier.height(5.dp))
@@ -463,7 +557,10 @@ internal fun TodayRecommendationCard(
                     text = summaryPreview,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (card.kind == "health") 12 else 4,
+                    maxLines = when (card.kind) {
+                        "health", "diet", "diet_review" -> 12
+                        else -> 4
+                    },
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -475,6 +572,19 @@ internal fun TodayRecommendationCard(
                     accent = accent,
                     nowMillis = nowMillis,
                 )
+                if (
+                    card.kind == "medication" &&
+                    onConfirmMedication != null &&
+                    !captureForShare
+                ) {
+                    Spacer(Modifier.height(10.dp))
+                    MedicationConfirmButtons(
+                        tracking = tracking,
+                        confirming = medicationConfirming,
+                        nowMillis = nowMillis,
+                        onConfirm = onConfirmMedication,
+                    )
+                }
             }
 
             if (dailyPlan != null) {
@@ -509,6 +619,18 @@ internal fun TodayRecommendationCard(
                     details = coffeeDetails,
                     accent = accent,
                 )
+            } else if (dietDetails != null) {
+                Spacer(Modifier.height(12.dp))
+                TodayDietPanel(
+                    details = dietDetails,
+                    accent = accent,
+                )
+            } else if (dietReviewDetails != null) {
+                Spacer(Modifier.height(12.dp))
+                TodayDietReviewPanel(
+                    details = dietReviewDetails,
+                    accent = accent,
+                )
             } else if (usageDetails != null) {
                 Spacer(Modifier.height(12.dp))
                 TodayUsagePanel(
@@ -526,6 +648,7 @@ internal fun TodayRecommendationCard(
                 readingSummary == null &&
                 rideDetails == null &&
                 coffeeDetails == null &&
+                dietReviewDetails == null &&
                 usageDetails == null
             ) {
                 if (hasPendingMail) {
@@ -625,6 +748,7 @@ internal fun TodayRecommendationCard(
                 else -> onProcess
             }
             if (
+                !captureForShare &&
                 coffeeDetails == null &&
                 rideDetails == null &&
                 (
@@ -735,6 +859,9 @@ internal fun TodayRecommendationCard(
                     }
                 }
             }
+            if (captureForShare) {
+                TodayCardShareSource()
+            }
         }
     }
 
@@ -748,6 +875,18 @@ internal fun TodayRecommendationCard(
             },
         )
     }
+}
+
+@Composable
+private fun TodayCardShareSource() {
+    Spacer(Modifier.height(12.dp))
+    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+    Spacer(Modifier.height(7.dp))
+    Text(
+        text = stringResource(R.string.today_card_share_source),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+    )
 }
 
 @Composable
@@ -1051,6 +1190,12 @@ internal fun TodayRecommendationDetail(
     val coffeeDetails = remember(card.kind, card.summary) {
         parseTodayCoffee(card)
     }
+    val dietDetails = remember(card.kind, card.summary) {
+        parseTodayDiet(card)
+    }
+    val dietReviewDetails = remember(card.kind, card.summary) {
+        parseTodayDietReview(card)
+    }
     val quickReply = remember(card.id, card.kind, card.summary, card.executionThreadId) {
         todayQuickReplySpec(card)
     }
@@ -1060,6 +1205,8 @@ internal fun TodayRecommendationDetail(
             readingSummary != null ||
             rideDetails != null ||
             coffeeDetails != null ||
+            dietDetails != null ||
+            dietReviewDetails != null ||
             tracking != null ||
             summarySections.any {
                 it.heading == "处理建议" ||
@@ -1078,6 +1225,8 @@ internal fun TodayRecommendationDetail(
     val accent = tracking?.let { todayTrackingAccent(it, baseAccent) } ?: baseAccent
     val executionCompleted = card.actionState == TodayCardActionState.COMPLETED
     val sectionsBeforeFacts = when {
+        dietDetails != null -> emptyList()
+        dietReviewDetails != null -> emptyList()
         readingSummary != null || rideDetails != null || coffeeDetails != null -> emptyList()
         structuredEmail -> summarySections.filter { it.heading == "收件概览" }
         else -> summarySections
@@ -1091,6 +1240,8 @@ internal fun TodayRecommendationDetail(
     val facts = remember(card.kind, card.evidenceJson) {
         when {
             card.kind == "health" -> emptyList()
+            dietDetails != null -> emptyList()
+            dietReviewDetails != null -> emptyList()
             coffeeDetails != null -> emptyList()
             rideDetails != null -> emptyList()
             card.kind.isNewsCard() -> todayNewsFacts(evidence)
@@ -1154,13 +1305,13 @@ internal fun TodayRecommendationDetail(
                             kind = card.kind,
                             accent = accent,
                             icon = when {
-                                tracking != null -> Icons.Filled.Flag
+                                tracking != null && card.kind != "medication" -> Icons.Filled.Flag
                                 coffeeDetails != null -> Icons.Filled.LocalCafe
                                 rideDetails != null -> Icons.Filled.LocalTaxi
                                 else -> null
                             },
                             label = when {
-                                tracking != null -> tracking.stage
+                                tracking != null && card.kind != "medication" -> tracking.stage
                                 hasPendingMail -> stringResource(R.string.today_card_pending_mail)
                                 readingSummary != null ->
                                     stringResource(R.string.today_reading_category)
@@ -1268,6 +1419,21 @@ internal fun TodayRecommendationDetail(
                             Spacer(Modifier.height(12.dp))
                             TodayCoffeePanel(
                                 details = coffeeDetails,
+                                accent = accent,
+                            )
+                        }
+                        if (dietDetails != null) {
+                            Spacer(Modifier.height(12.dp))
+                            TodayDietPanel(
+                                details = dietDetails,
+                                accent = accent,
+                                expanded = true,
+                            )
+                        }
+                        if (dietReviewDetails != null) {
+                            Spacer(Modifier.height(12.dp))
+                            TodayDietReviewPanel(
+                                details = dietReviewDetails,
                                 accent = accent,
                             )
                         }
@@ -2805,11 +2971,19 @@ private fun TodayCardMenu(
     onSnooze: () -> Unit,
     onFeedback: (String) -> Unit,
     onClose: () -> Unit,
+    onShare: () -> Unit,
     sourceUrl: String?,
     onOpenSource: (String) -> Unit,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         val hasPrimaryActions = sourceUrl != null || card.supportsScheduleReminder()
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.today_card_share)) },
+            onClick = {
+                onDismiss()
+                onShare()
+            },
+        )
         sourceUrl?.let { url ->
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.today_card_open_source)) },
@@ -2844,6 +3018,55 @@ private fun TodayCardMenu(
                 onClose()
             },
         )
+    }
+}
+
+@Composable
+private fun MedicationConfirmButtons(
+    tracking: TodayTrackingDto,
+    confirming: Boolean,
+    nowMillis: Long,
+    onConfirm: (Int) -> Unit,
+) {
+    val pending = tracking.phases.mapIndexedNotNull { index, phase ->
+        val state = phase.resolvedState(
+            nowMillis = nowMillis,
+            currentStage = tracking.stage,
+            trackingStatus = tracking.status,
+            subject = tracking.subject,
+        )
+        if (state == TodayTrackingPhaseState.ACTIVE) index to phase else null
+    }
+    if (pending.isEmpty()) {
+        if (tracking.status == "completed") {
+            Text(
+                text = stringResource(R.string.today_medication_all_done),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        pending.forEach { (index, phase) ->
+            OutlinedButton(
+                onClick = { onConfirm(index) },
+                enabled = !confirming,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.today_medication_confirm,
+                        phase.displayLabel(index, tracking.subject),
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -2899,6 +3122,9 @@ private fun todayCardCategoryName(kind: String): String = stringResource(
         "news" -> R.string.today_card_category_news
         "signal" -> R.string.today_card_category_signal
         "usage" -> R.string.today_card_category_usage
+        "diet" -> R.string.today_card_category_diet
+        "diet_review" -> R.string.today_card_category_diet_review
+        "medication" -> R.string.today_card_category_medication
         else -> R.string.today_card_category_update
     },
 )
@@ -2916,6 +3142,9 @@ private fun todayCardIcon(kind: String): ImageVector = when (kind) {
     "news" -> Icons.Filled.Newspaper
     "signal" -> Icons.Filled.AutoAwesome
     "usage" -> Icons.Filled.BarChart
+    "diet" -> Icons.Filled.Restaurant
+    "diet_review" -> Icons.Filled.BarChart
+    "medication" -> Icons.Filled.Medication
     else -> Icons.Filled.AutoAwesome
 }
 
@@ -2930,6 +3159,9 @@ private fun todayCardAccent(kind: String, isPast: Boolean): Color = when {
     kind == "mail" -> Color(0xFFC27A22)
     kind == "news" -> Color(0xFF188C78)
     kind == "signal" -> Color(0xFF147E91)
+    kind == "diet" -> Color(0xFF6F8F3A)
+    kind == "diet_review" -> Color(0xFF4F7A63)
+    kind == "medication" -> Color(0xFFB45A7A)
     else -> Color(0xFF5B8DEF)
 }
 

@@ -11,6 +11,7 @@ import com.octopmobile.app.data.remote.dto.TodayTrackingDto
 import com.octopmobile.app.data.remote.dto.TodayCardActionBody
 import com.octopmobile.app.data.remote.dto.TodayCardPatchBody
 import com.octopmobile.app.data.remote.dto.TodayCardFeedbackBody
+import com.octopmobile.app.data.remote.dto.TodayMedicationConfirmBody
 import com.octopmobile.app.data.remote.dto.TodayFeedbackType
 import com.octopmobile.app.data.remote.dto.TodaySourceCoverageDto
 import kotlinx.coroutines.flow.Flow
@@ -107,6 +108,21 @@ class TodayRepository(
             }
         }
     }
+
+    suspend fun confirmMedication(card: TodayCardEntity, slotIndex: Int): ApiResult<Unit> =
+        when (
+            val result = api.confirmTodayMedication(
+                agentId,
+                card.id,
+                TodayMedicationConfirmBody(slotIndex),
+            )
+        ) {
+            is ApiResult.Failure -> result
+            is ApiResult.Ok -> {
+                dao.upsert(toEntity(result.value))
+                ApiResult.Ok(Unit)
+            }
+        }
 
     suspend fun setAction(cardId: String, body: TodayCardActionBody): ApiResult<Unit> = when (
         val result = api.patchTodayCardAction(agentId, cardId, body)

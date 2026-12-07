@@ -39,6 +39,7 @@ data class TodayUiState(
     val feedbackType: String? = null,
     val feedbackRevision: Int = 0,
     val automationRetryBusy: Set<String> = emptySet(),
+    val medicationConfirming: Set<String> = emptySet(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -171,6 +172,28 @@ class TodayViewModel(private val container: AppContainer) : ViewModel() {
                     error = result.error,
                     needsLogin = result.error.isUnauthorized,
                 )
+            }
+        }
+    }
+
+    fun confirmMedication(card: TodayCardEntity, slotIndex: Int) {
+        val baseUrl = host.value ?: return
+        val id = agentId.value ?: return
+        val key = "${card.id}:$slotIndex"
+        if (key in uiState.medicationConfirming) return
+        viewModelScope.launch {
+            uiState = uiState.copy(
+                medicationConfirming = uiState.medicationConfirming + key,
+            )
+            val repository = container.todayRepository(baseUrl, id)
+            val result = repository.confirmMedication(card, slotIndex)
+            uiState = uiState.copy(
+                medicationConfirming = uiState.medicationConfirming - key,
+                error = (result as? ApiResult.Failure)?.error,
+                needsLogin = (result as? ApiResult.Failure)?.error?.isUnauthorized == true,
+            )
+            if (result is ApiResult.Ok) {
+                repository.refresh()
             }
         }
     }

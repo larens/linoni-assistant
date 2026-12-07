@@ -108,6 +108,11 @@ data class TodayCardFeedbackBody(
     @SerialName("feedback_type") val feedbackType: String,
 )
 
+@Serializable
+data class TodayMedicationConfirmBody(
+    @SerialName("slot_index") val slotIndex: Int,
+)
+
 object TodayCardActionState {
     const val PREPARED = "prepared"
     const val RUNNING = "running"

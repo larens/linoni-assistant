@@ -44,6 +44,7 @@ import com.octopmobile.app.data.remote.dto.TodayCardDto
 import com.octopmobile.app.data.remote.dto.TodayCardActionBody
 import com.octopmobile.app.data.remote.dto.TodayCardPatchBody
 import com.octopmobile.app.data.remote.dto.TodayCardFeedbackBody
+import com.octopmobile.app.data.remote.dto.TodayMedicationConfirmBody
 import com.octopmobile.app.data.remote.dto.TodayCoverageDto
 import com.octopmobile.app.data.remote.dto.TodayGoalCreateBody
 import com.octopmobile.app.data.remote.dto.TodayGoalDto
@@ -954,6 +955,23 @@ class OctopApi(
         request = Request.Builder()
             .url(url(API, AGENTS, agentId, TODAY, CARDS, cardId, "feedback"))
             .post(json.encodeToString(TodayCardFeedbackBody.serializer(), body).toRequestBody(JSON_MEDIA_TYPE))
+            .build(),
+        deserializer = TodayCardDto.serializer(),
+    )
+
+    suspend fun confirmTodayMedication(
+        agentId: String,
+        cardId: String,
+        body: TodayMedicationConfirmBody,
+    ): ApiResult<TodayCardDto> = execute(
+        request = Request.Builder()
+            .url(url(API, AGENTS, agentId, TODAY, CARDS, cardId, "medication", "confirm"))
+            .post(
+                json.encodeToString(
+                    TodayMedicationConfirmBody.serializer(),
+                    body,
+                ).toRequestBody(JSON_MEDIA_TYPE),
+            )
             .build(),
         deserializer = TodayCardDto.serializer(),
     )

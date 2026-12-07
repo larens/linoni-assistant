@@ -296,6 +296,42 @@ class TodayCardContentTest {
     }
 
     @Test
+    fun demotesPreviousDailyLifeCardsAndHidesThemBehindToday() {
+        val groups = groupTodayCards(
+            listOf(
+                card(
+                    "medication-yesterday",
+                    kind = "medication",
+                    occurredAt = at(2026, 10, 26, 8, 0),
+                ),
+                card(
+                    "diet-yesterday",
+                    kind = "diet",
+                    occurredAt = at(2026, 10, 26, 9, 0),
+                ),
+                card(
+                    "medication-today",
+                    kind = "medication",
+                    occurredAt = at(2026, 10, 27, 8, 0),
+                ),
+                card(
+                    "briefing",
+                    kind = "briefing",
+                    occurredAt = at(2026, 10, 27, 17, 30),
+                ),
+            ),
+            now,
+            zone,
+        )
+
+        assertEquals(
+            setOf("medication-today", "briefing"),
+            groups.current.mapTo(mutableSetOf()) { it.id },
+        )
+        assertEquals(listOf("diet-yesterday"), groups.history.map { it.id })
+    }
+
+    @Test
     fun dailyReviewHidesInternalThreadIdsAndFallsBackToReadableMessages() {
         val draftId = "draft-b0db105e-364f-4e62-8c9a-ab535f36346c"
         val orphanId = "23bd4744-9e1b-4c08-b93b-dcebf7d142a2"
@@ -1576,6 +1612,196 @@ class TodayCardContentTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun parsesPartialDietCardWithoutJudgingTheFullDay() {
+        val diet = card(
+            "diet",
+            kind = "diet",
+            occurredAt = now,
+            summary = """
+                【今日饮食】 2026-12-01 · 已登记 1/3 餐
+                早餐 约 630 kcal｜蛋白 16g｜碳水 76g｜脂肪 23g
+                午餐、晚餐未登记；已登记合计约 630 kcal，不代表全天。
+
+                【近 7 天】 完整记录 1 天，日均约 1160 kcal / 蛋白 43g
+
+                【体重与目标】 最近 81.05 kg（2026-11-30，晨起穿衣服称重（参考值））
+                台账只有 1 个体重点，暂时不能判断是否落后于 3 个月 -10 kg 的目标。
+
+                【改善建议】
+                - 先补齐午餐、晚餐，否则当前总量只代表已登记部分。
+                - 已登记餐次蛋白偏低，可在下一餐加鸡蛋、豆制品或无糖豆浆。
+                - 以上按台账估算值生成，不替代医生或营养师的判断。
+            """.trimIndent(),
+        )
+
+        val details = requireNotNull(parseTodayDiet(diet))
+
+        assertEquals("今日饮食", details.heading)
+        assertEquals("2026-12-01", details.day)
+        assertEquals(1, details.loggedMeals)
+        assertEquals(listOf("早餐"), details.meals.map { it.label })
+        assertEquals(630.0, details.meals.single().kcal ?: 0.0, 0.01)
+        assertEquals(16.0, details.meals.single().proteinG ?: 0.0, 0.01)
+        assertEquals(listOf("午餐", "晚餐"), details.missingMeals)
+        assertEquals(630.0, details.kcal ?: 0.0, 0.01)
+        assertEquals(16.0, details.proteinG ?: 0.0, 0.01)
+        assertEquals(TodayDietStatus.NEEDS_MORE, details.status)
+        assertTrue(details.issues.isEmpty())
+        assertEquals(2, details.advice.size)
+        assertTrue(requireNotNull(details.disclaimer).contains("不替代医生"))
+        assertEquals(81.05, details.weight?.latestKg ?: 0.0, 0.01)
+        assertEquals("2026-11-30", details.weight?.measuredOn)
+        assertTrue(requireNotNull(details.recentSummary).contains("1160 kcal"))
+    }
+
+    @Test
+    fun marksCompleteDietAsOnTrackOnlyWhenReferenceLinesAreMet() {
+        val diet = card(
+            "diet",
+            kind = "diet",
+            occurredAt = now,
+            summary = """
+                【今日饮食】 2026-12-01 · 已登记 3/3 餐
+                早餐 约 420 kcal｜蛋白 30g｜碳水 45g｜脂肪 12g
+                午餐 约 520 kcal｜蛋白 35g｜碳水 55g｜脂肪 16g
+                晚餐 约 460 kcal｜蛋白 30g｜碳水 40g｜脂肪 14g
+                全天约 1400 kcal｜蛋白 95g｜碳水 140g｜脂肪 42g
+
+                【体重与目标】 80.50 kg → 79.60 kg（约 -0.45 kg/周；目标约 -0.50 kg/周）
+                下降速度接近目标区间，继续观察 2 周趋势。
+
+                【改善建议】
+                - 保持每餐一份优质蛋白。
+                - 以上按台账估算值生成，不替代医生或营养师的判断。
+            """.trimIndent(),
+        )
+
+        val details = requireNotNull(parseTodayDiet(diet))
+
+        assertEquals(3, details.loggedMeals)
+        assertTrue(details.missingMeals.isEmpty())
+        assertEquals(1400.0, details.kcal ?: 0.0, 0.01)
+        assertEquals(95.0, details.proteinG ?: 0.0, 0.01)
+        assertEquals(TodayDietStatus.ON_TRACK, details.status)
+        assertTrue(details.issues.isEmpty())
+        assertEquals(80.5, details.weight?.firstKg ?: 0.0, 0.01)
+        assertEquals(79.6, details.weight?.latestKg ?: 0.0, 0.01)
+        assertEquals(-0.45, details.weight?.weeklyChangeKg ?: 0.0, 0.01)
+        assertEquals(-0.5, details.weight?.targetWeeklyKg ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun flagsCompleteDietBelowProteinAndCalorieReferenceLines() {
+        val diet = card(
+            "diet",
+            kind = "diet",
+            occurredAt = now,
+            summary = """
+                【最近饮食】 2026-11-30 · 已登记 3/3 餐
+                早餐 约 300 kcal｜蛋白 5g｜碳水 35g｜脂肪 10g
+                午餐 约 300 kcal｜蛋白 5g｜碳水 35g｜脂肪 10g
+                晚餐 约 300 kcal｜蛋白 5g｜碳水 30g｜脂肪 10g
+                全天约 900 kcal｜蛋白 15g｜碳水 100g｜脂肪 30g
+
+                【改善建议】
+                - 不建议继续压热量，优先补蛋白和蔬菜。
+                - 以上按台账估算值生成，不替代医生或营养师的判断。
+            """.trimIndent(),
+        )
+
+        val details = requireNotNull(parseTodayDiet(diet))
+
+        assertEquals(TodayDietStatus.OFF_TRACK, details.status)
+        assertEquals(
+            listOf(TodayDietIssue.LOW_PROTEIN, TodayDietIssue.LOW_CALORIES),
+            details.issues,
+        )
+    }
+
+    @Test
+    fun ignoresNonDietCards() {
+        val meal = card(
+            "meal",
+            kind = "health",
+            occurredAt = now,
+            summary = "【今日饮食】 2026-12-01 · 已登记 1/3 餐",
+        )
+
+        assertNull(parseTodayDiet(meal))
+        assertNull(parseTodayDietReview(meal))
+    }
+
+    @Test
+    fun parsesWeeklyDietReviewCard() {
+        val review = card(
+            "weekly-diet",
+            kind = "diet_review",
+            occurredAt = at(2026, 12, 6, 0, 2),
+            summary = """
+                【本周饮食】
+                2026-11-30 — 2026-12-06 · 完整记录 6/7 天
+                日均约 1412 kcal｜蛋白 59 g（约 0.7 g/kg）
+                热量：5 天低于 1500｜0 天在 1500–1650｜1 天高于 1650
+                蛋白：3 天达到 60 g｜3 天不足
+                三餐：早餐约 413 kcal / 16 g｜午餐约 446 kcal / 15 g｜晚餐约 553 kcal / 26 g
+                体重：同条件 78.9 → 79.1 → 78.9 kg，基本持平｜81.05 kg（穿衣服）为参考值，不直接对比
+
+                【主要发现】
+                - 热量总体偏低，且没有一天落在目标区间。
+                - 蛋白不足且集中在晚餐。
+
+                【下周建议】
+                1. 早餐固定加 2 个鸡蛋或无糖豆浆。
+                2. 午餐至少一掌心鸡胸/虾/豆腐。
+
+                以上按台账估算值生成，不替代医生或营养师。
+            """.trimIndent(),
+        )
+
+        val details = requireNotNull(parseTodayDietReview(review))
+
+        assertEquals("2026-11-30 — 2026-12-06", details.range)
+        assertEquals(6, details.completeDays)
+        assertEquals(7, details.totalDays)
+        assertEquals(1412.0, details.averageKcal ?: 0.0, 0.01)
+        assertEquals(59.0, details.averageProteinG ?: 0.0, 0.01)
+        assertEquals(0.7, details.proteinPerKg ?: 0.0, 0.01)
+        assertEquals(5, details.belowTargetDays)
+        assertEquals(0, details.inTargetDays)
+        assertEquals(1, details.aboveTargetDays)
+        assertEquals(3, details.proteinMetDays)
+        assertEquals(3, details.proteinLowDays)
+        assertTrue(requireNotNull(details.mealSummary).contains("早餐约 413 kcal"))
+        assertTrue(requireNotNull(details.weightNote).contains("基本持平"))
+        assertEquals(2, details.findings.size)
+        assertEquals(2, details.suggestions.size)
+        assertTrue(requireNotNull(details.disclaimer).contains("不替代医生"))
+        assertNull(parseTodayDiet(review))
+    }
+
+    @Test
+    fun keepsLatestWeeklyReviewCurrentAndArchivesOlderWeeks() {
+        val now = at(2026, 12, 7, 10, 0)
+        val older = card(
+            "week-old",
+            kind = "diet_review",
+            occurredAt = at(2026, 11, 29, 0, 2),
+            lifecycle = "read",
+        ).copy(updatedAt = at(2026, 11, 29, 22, 0))
+        val latest = card(
+            "week-latest",
+            kind = "diet_review",
+            occurredAt = at(2026, 12, 6, 0, 2),
+            lifecycle = "read",
+        ).copy(updatedAt = at(2026, 12, 6, 22, 38))
+
+        val groups = groupTodayCards(listOf(older, latest), now, zone)
+
+        assertEquals(listOf("week-latest"), groups.current.map { it.id })
+        assertEquals(listOf("week-old"), groups.history.map { it.id })
     }
 
     private fun at(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
