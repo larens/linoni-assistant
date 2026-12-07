@@ -119,6 +119,15 @@ MODE_CLEAR_CURRENT = '''\
             request.pop("mcp_servers", None)
             request["skills"] = []
 '''
+MODE_CLEAR_WORKER = '''\
+        if (mode in ("ask", "plan") and not worker_turn) or butler_turn:
+            request_config = request.get("configurable")
+            if not isinstance(request_config, dict) or request_config.get(
+                "octop_cron_delivery"
+            ) is not True:
+                request.pop("mcp_servers", None)
+                request["skills"] = []
+'''
 MODE_CLEAR_NEW = '''\
         if mode in ("ask", "plan") or butler_turn:
             request_config = request.get("configurable")
@@ -143,6 +152,60 @@ SYNC_NEW = '''\
 
             disabled = set(butler_tools_disabled(disabled))
         self.sync_tools_disabled(agent_id, disabled)
+'''
+
+PEER_SESSION_ANCHOR = '''\
+        group = self._is_group_dispatch(call)
+        extra = self._member_runtime(call)
+'''
+PEER_MCP_CALL = '''\
+        peer_mcp = await self._peer_mcp_servers(call)
+        if peer_mcp:
+            extra = dict(extra or {})
+            extra["mcp_servers"] = peer_mcp
+'''
+PEER_RUNTIME_ANCHOR = '''\
+    def _member_runtime(self, call: PeerCall) -> dict[str, Any] | None:
+'''
+PEER_MCP_METHOD = '''\
+    async def _peer_mcp_servers(self, call: PeerCall) -> list[str]:
+        """Load the callee's MCP tools before an ask_agent peer turn."""
+        uid = _octop_user_id(call.user_id)
+        load = getattr(self._agent_manager, "default_mcp_servers", None)
+        if uid is None or not callable(load):
+            return []
+        servers = [
+            str(name).strip()
+            for name in (load(call.to_agent_id) or [])
+            if str(name).strip()
+        ]
+        if not servers:
+            return []
+        prepare = getattr(self._agent_manager, "prepare_chat_mcp", None)
+        if not callable(prepare):
+            return servers
+        try:
+            failed = await prepare(
+                call.to_agent_id,
+                servers,
+                connector_user_id=uid,
+            )
+        except Exception:
+            logger.warning(
+                "peer MCP prepare failed for %s",
+                call.to_agent_id,
+                exc_info=True,
+            )
+            return []
+        failed_names = {str(name) for name in (failed or [])}
+        if failed_names:
+            logger.warning(
+                "peer MCP tools unavailable for %s: %s",
+                call.to_agent_id,
+                sorted(failed_names),
+            )
+        return [name for name in servers if name not in failed_names]
+
 '''
 
 
@@ -182,7 +245,9 @@ def patch_processor_source(source: str) -> str:
         if MODE_ANCHOR not in source:
             raise RuntimeError("Octop 1.0.2 processor mode anchor not found")
         source = source.replace(MODE_ANCHOR, MODE_ANCHOR + MODE_ADDITION, 1)
-    if MODE_CLEAR_CURRENT in source:
+    if MODE_CLEAR_WORKER in source:
+        pass
+    elif MODE_CLEAR_CURRENT in source:
         source = source.replace(MODE_CLEAR_CURRENT, MODE_CLEAR_NEW, 1)
     elif MODE_CLEAR_OLD in source:
         source = source.replace(MODE_CLEAR_OLD, MODE_CLEAR_NEW, 1)
@@ -191,10 +256,31 @@ def patch_processor_source(source: str) -> str:
     return source
 
 
+def patch_team_manager_source(source: str) -> str:
+    """Give ask_agent peers the MCP tools configured on the target expert."""
+    has_call = PEER_MCP_CALL in source
+    has_method = "async def _peer_mcp_servers(" in source
+    if has_call and has_method:
+        return source
+    if has_call or has_method:
+        raise RuntimeError("Octop 1.0.2 peer MCP patch is partially applied")
+    if PEER_SESSION_ANCHOR not in source:
+        raise RuntimeError("Octop 1.0.2 peer session anchor not found")
+    if PEER_RUNTIME_ANCHOR not in source:
+        raise RuntimeError("Octop 1.0.2 member runtime anchor not found")
+    source = source.replace(
+        PEER_SESSION_ANCHOR,
+        PEER_SESSION_ANCHOR + PEER_MCP_CALL,
+        1,
+    )
+    return source.replace(PEER_RUNTIME_ANCHOR, PEER_MCP_METHOD + PEER_RUNTIME_ANCHOR, 1)
+
+
 def main() -> None:
     site = octop_site()
     manager_path = site / "infra/agents/manager.py"
     processor_path = site / "infra/gateway/process/processor.py"
+    team_path = site / "infra/agents/teams/team_manager.py"
     butler_target = site / "infra/agents/butler.py"
     middleware_target = site / "infra/agents/middleware/butler_tools.py"
 
@@ -202,6 +288,7 @@ def main() -> None:
     backup.mkdir(parents=True, exist_ok=True)
     shutil.copy2(manager_path, backup / "manager.py")
     shutil.copy2(processor_path, backup / "processor.py")
+    shutil.copy2(team_path, backup / "team_manager.py")
 
     shutil.copyfile(PACK_DIR / "butler_policy.py", butler_target)
     shutil.copyfile(PACK_DIR / "butler_tools_middleware.py", middleware_target)
@@ -210,8 +297,11 @@ def main() -> None:
     manager_path.write_text(patch_manager_source(source), encoding="utf-8")
     source = processor_path.read_text(encoding="utf-8")
     processor_path.write_text(patch_processor_source(source), encoding="utf-8")
+    source = team_path.read_text(encoding="utf-8")
+    team_path.write_text(patch_team_manager_source(source), encoding="utf-8")
     print(processor_path)
     print(manager_path)
+    print(team_path)
 
 
 if __name__ == "__main__":

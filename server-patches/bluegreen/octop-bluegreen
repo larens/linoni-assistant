@@ -219,9 +219,12 @@ apply_patch_pack() {
     "$release/venv/bin/python" install_router_phase35.py
     "$release/venv/bin/python" install_router_phase4.py
     "$release/venv/bin/python" install_butler_dispatch.py
+    "$release/venv/bin/python" install_peer_budget.py
     "$release/venv/bin/python" install_conversation_efficiency.py
     "$release/venv/bin/python" install_feishu_group_monitor.py
     "$release/venv/bin/python" install_usage_today_cards.py
+    "$release/venv/bin/python" install_life_today_cards.py
+    "$release/venv/bin/python" install_today_recommendations.py
     if [ -f install_weread_reading.py ]; then
       "$release/venv/bin/python" install_weread_reading.py
     fi
@@ -245,6 +248,7 @@ apply_patch_pack() {
     "$site/octop/infra/conversation/dispatch_plans.py" \
     "$site/octop/infra/agents/butler.py" \
     "$site/octop/infra/agents/middleware/butler_tools.py" \
+    "$site/octop_harness/teams/team_manager.py" \
     "$site/octop/infra/conversation/write_actions.py" \
     "$site/octop/api/routers/interest_monitors.py" \
     "$site/octop/api/routers/artifact_shares.py" \
@@ -263,6 +267,8 @@ apply_patch_pack() {
     "$site/octop/infra/today/coffee_order_cards.py" \
     "$site/octop/infra/today/health_cards.py" \
     "$site/octop/infra/today/usage_cards.py" \
+    "$site/octop/infra/today/life_cards.py" \
+    "$site/octop/infra/today/recommendations.py" \
     "$site/octop/infra/today/automatic.py" \
     "$site/octop/infra/today/cards.py" \
     "$site/octop/infra/today/feishu_group_monitor.py" \
@@ -296,6 +302,7 @@ run_patch_tests() {
     "$release/venv/bin/python" test_router_phase35.py
     "$release/venv/bin/python" test_router_phase4.py
     "$release/venv/bin/python" test_butler_policy.py
+    "$release/venv/bin/python" test_peer_budget.py
     "$release/venv/bin/python" test_conversation_efficiency.py
     "$release/venv/bin/python" test_feed_and_router_governance.py
     "$release/venv/bin/python" test_artifact_shares.py
@@ -316,6 +323,8 @@ run_patch_tests() {
       test_health_today_cards.py \
       test_health_trend_memory.py \
       test_usage_today_cards.py \
+      test_life_today_cards.py \
+      test_today_recommendations.py \
       test_today_feedback_semantics.py
   )
 }

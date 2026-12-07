@@ -18,6 +18,7 @@ from octop.infra.today.cards import (
     TodayCardPublisher,
     TodayEvidenceInput,
 )
+from octop.infra.today.recommendations import cron_news_is_usable
 
 logger = logging.getLogger(__name__)
 
@@ -1816,11 +1817,23 @@ def _dismiss_automatic_kind(
     agent_id: str,
     user_id: int,
     task_kind: str,
+    summary: str | None = None,
+    occurred_at: int | None = None,
+    has_news_evidence: bool = True,
     now: int,
 ) -> None:
     auto_kind = _AUTO_KIND_BY_TASK_KIND.get(task_kind)
     if auto_kind is None:
         return
+    if task_kind == "news":
+        if not has_news_evidence:
+            return
+        if not cron_news_is_usable(
+            summary,
+            updated_at=occurred_at if occurred_at is not None else now,
+            now=now,
+        ):
+            return
     with db.transaction() as conn:
         conn.execute(
             "UPDATE today_cards SET lifecycle = 'dismissed', snoozed_until = NULL, updated_at = ? "
@@ -2162,6 +2175,9 @@ def publish_cron_task_card(
         agent_id=agent_id,
         user_id=user_id,
         task_kind=task_kind,
+        summary=summary,
+        occurred_at=int(last_run_at),
+        has_news_evidence=bool(web_evidence),
         now=max(int(time.time()), int(last_run_at)),
     )
     return {
@@ -2183,9 +2199,11 @@ def sync_completed_cron_today_cards(
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT j.cron_id, j.name, j.prompt, j.last_run_at, j.last_status, "
-            "t.thread_id FROM cron_jobs j JOIN threads t "
-            "ON t.agent_id = j.agent_id AND t.user_id = j.user_id "
-            "AND t.session_key = j.session_key "
+            "t.thread_id FROM cron_jobs j JOIN threads t ON t.thread_id = ("
+            "SELECT recent.thread_id FROM threads recent "
+            "WHERE recent.agent_id = j.agent_id AND recent.user_id = j.user_id "
+            "AND recent.session_key = j.session_key "
+            "ORDER BY recent.created_at DESC, recent.thread_id DESC LIMIT 1) "
             "WHERE j.agent_id = ? AND j.user_id = ? AND j.last_run_at IS NOT NULL "
             "AND j.last_status = 'ok' AND j.enabled = 1 ORDER BY j.last_run_at DESC",
             (agent_id, user_id),

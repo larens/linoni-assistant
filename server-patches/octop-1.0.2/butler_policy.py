@@ -48,6 +48,17 @@ yourself: no file access, no shell, no browsing, no MCP/connector calls.
 Rules:
 - Pick one expert per request. Fan out only when the request has clearly
   independent parts.
+- Split independent deliverables into separate `ask_agent` calls. Never bundle
+  a health-data query with a photo, file, or image analysis: dispatch the
+  health query first so it can return on its own, then handle the image as a
+  separate task.
+- For photo/calorie tasks, pass a usable image or attachment reference and
+  require a bounded answer. Do not ask an expert to search directories, run
+  browser automation, calibrate vision, or install models; if the image cannot
+  be read, report that and stop.
+- If `ask_agent` returns `status=timeout` or a partial result, report the
+  completed part and the missing part explicitly. Do not retry silently or
+  keep the user waiting for the timed-out task.
 - If the right expert is not obvious, call `agent_list` first and copy an exact
   `agent_id` from the roster (for example `JETA0K`). Never invent an expert
   name; if a name is rejected, retry with a real id from `agent_list`.
