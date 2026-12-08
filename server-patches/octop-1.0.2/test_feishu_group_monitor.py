@@ -44,7 +44,7 @@ class TextRulesTest(unittest.TestCase):
     def test_clean_text_strips_card_chrome_and_boilerplate(self) -> None:
         text = monitor.clean_text(
             "<card>\n关于扣费：无法确认到账时点。\n---\n💡 更多使用问题请转移至社区\n"
-            "· 021794011942883fdbddc0200190532c659cb53af00005d7bc4d0 ·\n</card>"
+            "· 0123456789abcdef0123456789abcdef ·\n</card>"
         )
         self.assertEqual(text, "关于扣费：无法确认到账时点。")
 
