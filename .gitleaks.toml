@@ -1,0 +1,23 @@
+# gitleaks 配置：在默认密钥规则之上，额外拦截“长得太真”的邮箱样例。
+# 本地执行：gitleaks git . --config .gitleaks.toml --redact --verbose
+title = "linoni-assistant"
+
+[extend]
+useDefault = true
+
+# 测试夹具里禁止出现真实域名的邮箱，统一使用 example.com / example.org 占位。
+[[rules]]
+id = "email-address-literal"
+description = "Email literal with a real-looking domain; use example.com/example.org placeholders in fixtures"
+regex = '''[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'''
+keywords = ["@"]
+
+[[rules.allowlists]]
+description = "保留域名、官方客服邮箱，以及系统 provider 字符串造成的误报"
+regexes = [
+  '''[A-Za-z0-9._%+\-]+@example\.(com|org|net)''',
+  '''[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.invalid''',
+  '''[A-Za-z0-9._%+\-]+@users\.noreply\.github\.com''',
+  '''feedback@mail\.trae\.cn''',
+  '''0@com\.miui\.providers\.steps''',
+]
