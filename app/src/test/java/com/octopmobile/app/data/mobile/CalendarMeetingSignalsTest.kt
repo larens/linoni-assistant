@@ -8,7 +8,7 @@ class CalendarMeetingSignalsTest {
     @Test
     fun `external organizer with attendees is an invitation`() {
         val signals = calendarMeetingSignals(
-            organizer = "wuhao58@xiaomi.com",
+            organizer = "someone@example.com",
             isOrganizer = false,
             hasAttendeeData = true,
         )
