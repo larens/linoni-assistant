@@ -2,12 +2,86 @@ package com.octopmobile.app.ui.chat
 
 import com.octopmobile.app.data.db.ConversationEventEntity
 import com.octopmobile.app.data.db.ConversationTaskEntity
+import com.octopmobile.app.data.model.Part
+import com.octopmobile.app.data.model.PartType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatScreenUiRulesTest {
+
+    @Test
+    fun `reply quote is normalized and bounded`() {
+        val excerpt = replyExcerpt("  第一行\n\n第二行   " + "长".repeat(400), limit = 20)
+
+        assertTrue(excerpt.startsWith("第一行 第二行 "))
+        assertTrue(excerpt.endsWith("…"))
+        assertEquals(21, excerpt.length)
+    }
+
+    @Test
+    fun `reply quote strips markdown syntax`() {
+        assertEquals(
+            "答案是\"部分是\" 三项指标 链接",
+            replyExcerpt("**答案是\"部分是\"**\n\n## 三项指标\n\n[链接](https://example.com)"),
+        )
+    }
+
+    @Test
+    fun `reply message keeps a markdown quote before the new input`() {
+        assertEquals(
+            "> 引用第一行\n> 引用第二行\n\n继续问",
+            buildReplyMessage("引用第一行\n引用第二行", "  继续问  "),
+        )
+    }
+
+    @Test
+    fun `reply message still works when only an attachment is sent`() {
+        assertEquals("> 原回复", buildReplyMessage("原回复", "   "))
+    }
+
+    @Test
+    fun `thinking phrase rotates every interval`() {
+        assertEquals(0, thinkingPhraseIndex(0, phraseCount = 8))
+        assertEquals(0, thinkingPhraseIndex(THINKING_PHRASE_INTERVAL_MS - 1, phraseCount = 8))
+        assertEquals(1, thinkingPhraseIndex(THINKING_PHRASE_INTERVAL_MS, phraseCount = 8))
+        assertEquals(0, thinkingPhraseIndex(THINKING_PHRASE_INTERVAL_MS * 8, phraseCount = 8))
+    }
+
+    @Test
+    fun `assistant work phase follows the latest streamed part`() {
+        assertEquals(ChatWorkPhase.PREPARING, chatWorkPhase(emptyList()))
+        assertEquals(
+            ChatWorkPhase.THINKING,
+            chatWorkPhase(listOf(Part(type = PartType.REASONING, text = "checking"))),
+        )
+        assertEquals(
+            ChatWorkPhase.USING_TOOL,
+            chatWorkPhase(listOf(Part(type = PartType.TOOL_CALL, name = "search"))),
+        )
+        assertEquals(
+            ChatWorkPhase.PROCESSING_TOOL,
+            chatWorkPhase(listOf(Part(type = PartType.TOOL_RESULT, output = "done"))),
+        )
+        assertEquals(
+            ChatWorkPhase.GENERATING,
+            chatWorkPhase(listOf(Part(type = PartType.TEXT, text = "answer"))),
+        )
+    }
+
+    @Test
+    fun `assistant work status shortens long mcp tool names`() {
+        assertEquals(
+            "search_news",
+            compactToolName("mcp__lifestyle__search_news"),
+        )
+        assertEquals(
+            "averyveryverylong…",
+            compactToolName("mcp__server__averyveryverylongtool", maxLength = 18),
+        )
+        assertEquals(null, compactToolName("  "))
+    }
 
     @Test
     fun `long finished assistant messages offer the full detail view`() {

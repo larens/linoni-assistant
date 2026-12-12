@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -204,6 +205,33 @@ fun TasksPane(
     val viewModel: TasksViewModel = viewModel(factory = TasksViewModel.Factory)
     val state = viewModel.uiState
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val taskGroups = remember(state.conversationTasks) {
+        groupTodayTasks(state.conversationTasks)
+    }
+    val tasksWorkStatus = when {
+        state.syncing -> stringResource(R.string.assistant_status_syncing_tasks)
+        state.taskApprovals.isNotEmpty() -> stringResource(
+            R.string.assistant_status_approvals_waiting,
+            state.taskApprovals.size,
+        )
+        taskGroups.needsUser.isNotEmpty() -> stringResource(
+            R.string.assistant_status_tasks_waiting,
+            taskGroups.needsUser.size,
+        )
+        taskGroups.active.isNotEmpty() -> stringResource(
+            R.string.assistant_status_tasks_running,
+            taskGroups.active.size,
+        )
+        else -> null
+    }
+    val tasksWorkStatusBusy = state.syncing
+    val tasksWorkStatusIcon: ImageVector? = when {
+        state.syncing -> null
+        state.taskApprovals.isNotEmpty() || taskGroups.needsUser.isNotEmpty() ->
+            Icons.Filled.Schedule
+        taskGroups.active.isNotEmpty() -> Icons.Filled.TaskAlt
+        else -> null
+    }
     var tab by rememberSaveable { mutableStateOf(TasksTab.ACTIVE) }
     var naturalTaskOpen by remember { mutableStateOf(false) }
     var naturalTaskInitial by remember { mutableStateOf("") }
@@ -276,6 +304,9 @@ fun TasksPane(
         TasksHeader(
             onOpenSettings = onOpenSettings,
             showAdd = tab != TasksTab.RECOMMENDED,
+            statusText = tasksWorkStatus,
+            statusIcon = tasksWorkStatusIcon,
+            statusBusy = tasksWorkStatusBusy,
             onAdd = {
                 naturalTaskInitial = ""
                 naturalTaskMcpServers = emptyList()
@@ -360,6 +391,9 @@ fun TasksPane(
 private fun TasksHeader(
     onOpenSettings: () -> Unit,
     showAdd: Boolean,
+    statusText: String?,
+    statusIcon: ImageVector?,
+    statusBusy: Boolean,
     onAdd: () -> Unit,
 ) {
     Box(
@@ -374,6 +408,9 @@ private fun TasksHeader(
             name = rememberAssistantName(),
             onClick = onOpenSettings,
             statusColor = MaterialTheme.colorScheme.primary,
+            statusText = statusText,
+            statusIcon = statusIcon,
+            statusBusy = statusBusy,
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter),

@@ -22,6 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.octopmobile.app.R
@@ -121,6 +124,25 @@ fun TodayPane(
     val taskGroups = remember(conversationTasks) { groupTodayTasks(conversationTasks) }
     val activeTasks = taskGroups.active
     val awaitingTasks = taskGroups.needsUser
+    val todayWorkStatus = when {
+        todayState.refreshing -> stringResource(R.string.assistant_status_loading_today)
+        awaitingTasks.isNotEmpty() -> stringResource(
+            R.string.assistant_status_tasks_waiting,
+            awaitingTasks.size,
+        )
+        activeTasks.isNotEmpty() -> stringResource(
+            R.string.assistant_status_tasks_running,
+            activeTasks.size,
+        )
+        else -> null
+    }
+    val todayWorkStatusIcon: ImageVector? = when {
+        todayState.refreshing -> null
+        awaitingTasks.isNotEmpty() -> Icons.Filled.Schedule
+        activeTasks.isNotEmpty() -> Icons.Filled.TaskAlt
+        else -> null
+    }
+    val todayWorkStatusBusy = todayState.refreshing
     val recentMemory = memories.take(TODAY_MEMORY_LIMIT)
     val routerThreadId = mainConversation?.routerThreadId?.takeIf(String::isNotBlank)
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -232,7 +254,7 @@ fun TodayPane(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = WorkbenchPageTitleStartPadding,
-                    top = 116.dp,
+                    top = 132.dp,
                     end = WorkbenchPageTitleStartPadding,
                     bottom = 24.dp,
                 ),
@@ -380,6 +402,9 @@ fun TodayPane(
         }
         TodayPageHeader(
             onOpenSettings = onOpenSettings,
+            statusText = todayWorkStatus,
+            statusIcon = todayWorkStatusIcon,
+            statusBusy = todayWorkStatusBusy,
             modifier = Modifier.align(Alignment.TopCenter),
         )
         SnackbarHost(
@@ -593,12 +618,18 @@ private fun feedbackMessage(feedbackType: String?): Int? = when (feedbackType) {
 @Composable
 private fun TodayPageHeader(
     onOpenSettings: () -> Unit,
+    statusText: String?,
+    statusIcon: ImageVector?,
+    statusBusy: Boolean,
     modifier: Modifier = Modifier,
 ) {
     AssistantFloatingHeader(
         name = rememberAssistantName(),
         onClick = onOpenSettings,
         statusColor = MaterialTheme.colorScheme.primary,
+        statusText = statusText,
+        statusIcon = statusIcon,
+        statusBusy = statusBusy,
         modifier = modifier
             .fillMaxWidth()
             .padding(top = WorkbenchPageTitleTopPadding, bottom = 8.dp),

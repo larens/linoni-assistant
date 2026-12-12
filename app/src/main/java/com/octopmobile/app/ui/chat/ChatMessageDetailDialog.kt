@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -37,6 +38,7 @@ import com.octopmobile.app.R
 @Composable
 internal fun ChatMessageDetailDialog(
     markdown: String,
+    showSelectionHint: Boolean = false,
     onClose: () -> Unit,
 ) {
     BackHandler(onBack = onClose)
@@ -76,20 +78,30 @@ internal fun ChatMessageDetailDialog(
                     )
                 }
                 HorizontalDivider()
+                if (showSelectionHint) {
+                    Text(
+                        text = stringResource(R.string.chat_message_detail_select_hint),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 22.dp),
                 ) {
-                    ChatMarkdownText(
-                        markdown = markdown,
-                        contentColor = MaterialTheme.colorScheme.onBackground,
-                        bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 18.sp,
-                            lineHeight = 30.sp,
-                        ),
-                    )
+                    SelectionContainer {
+                        ChatMarkdownText(
+                            markdown = markdown,
+                            contentColor = MaterialTheme.colorScheme.onBackground,
+                            bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 18.sp,
+                                lineHeight = 30.sp,
+                            ),
+                        )
+                    }
                 }
             }
         }

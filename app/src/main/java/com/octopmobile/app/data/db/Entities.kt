@@ -172,6 +172,19 @@ data class MessageEntity(
     val updatedAt: Long,
 )
 
+/**
+ * 本机隐藏的消息 id。
+ *
+ * 长按“删除”单条回复时只从本机会话流里移除它；服务端目前只提供整轮删除接口，
+ * 因此这里负责让下一次历史同步不会把刚删掉的回复又拉回来。
+ */
+@Entity(tableName = "hidden_messages", primaryKeys = ["threadId", "messageId"])
+data class HiddenMessageEntity(
+    val threadId: String,
+    val messageId: String,
+    val hiddenAt: Long,
+)
+
 /** 上下文压缩点，UI 上画一条分隔线。 */
 @Entity(tableName = "compact_markers", primaryKeys = ["threadId", "createdAt"])
 data class CompactMarkerEntity(

@@ -61,6 +61,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
@@ -79,9 +81,12 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -125,6 +130,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -215,6 +224,30 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/** 回复时引用的一条消息；[id] 只用于让输入框重新聚焦，不会发给服务端。 */
+private data class ReplyTarget(
+    val id: String,
+    val excerpt: String,
+)
+
+/** 长按菜单针对的气泡。删除助手回复时按 [entityIds] 整块隐藏。 */
+private data class MessageActionTarget(
+    val text: String,
+    val isUser: Boolean,
+    val entityIds: List<String>,
+    val turn: ConversationTurn?,
+)
+
+private sealed interface DeleteTarget {
+    data class Turn(val turn: ConversationTurn) : DeleteTarget
+    data class Reply(val messageIds: List<String>) : DeleteTarget
+}
+
+private data class MessageDetailState(
+    val text: String,
+    val showSelectionHint: Boolean = false,
+)
+
 /**
  * 单会话页（docs/spec.md §18 M1–M3）。
  *
@@ -298,10 +331,55 @@ fun ChatScreen(
 
     // 消息与压缩标记合成一条渲染序列，标记插在「第一条晚于它的消息」之前（spec §8.2）。
     val rows = remember(messages, compactMarkers) { buildChatRows(messages, compactMarkers) }
+    val latestAssistantParts = remember(messages) {
+        messages.lastOrNull { it.role != ROLE_USER }
+            ?.let { PartsCodec.decode(container.json, it.partsJson) }
+            .orEmpty()
+    }
+    val chatPhase = remember(latestAssistantParts) { chatWorkPhase(latestAssistantParts) }
+    val chatRunningTool = remember(latestAssistantParts) { chatRunningToolName(latestAssistantParts) }
+    val planAwaitingApproval = dispatchPlan?.status == "awaiting_approval"
+    val chatWorkStatus = when {
+        pending != null -> stringResource(R.string.assistant_status_waiting_confirmation)
+        turnActive -> when (chatPhase) {
+            ChatWorkPhase.THINKING -> stringResource(R.string.assistant_status_thinking)
+            ChatWorkPhase.USING_TOOL -> chatRunningTool
+                ?.let { stringResource(R.string.assistant_status_using_tool, it) }
+                ?: stringResource(R.string.assistant_status_preparing)
+            ChatWorkPhase.PROCESSING_TOOL -> stringResource(R.string.assistant_status_processing_tool)
+            ChatWorkPhase.GENERATING -> stringResource(R.string.assistant_status_generating)
+            ChatWorkPhase.PREPARING -> stringResource(R.string.assistant_status_preparing)
+        }
+        state.historyLoading -> stringResource(R.string.assistant_status_loading_chat)
+        taskApprovals.isNotEmpty() -> stringResource(
+            R.string.assistant_status_approvals_waiting,
+            taskApprovals.size,
+        )
+        planAwaitingApproval -> stringResource(R.string.assistant_status_plan_waiting)
+        activeRouterTasks.isNotEmpty() -> stringResource(
+            R.string.assistant_status_tasks_running,
+            activeRouterTasks.size,
+        )
+        else -> null
+    }
+    val chatWorkStatusBusy = when {
+        pending != null -> false
+        turnActive -> true
+        state.historyLoading -> true
+        else -> false
+    }
+    val chatWorkStatusIcon = when {
+        pending != null || taskApprovals.isNotEmpty() || planAwaitingApproval ->
+            Icons.Filled.Schedule
+        activeRouterTasks.isNotEmpty() -> Icons.Filled.TaskAlt
+        else -> null
+    }
     val hasFeedContent = messages.isNotEmpty()
     var artifactsOpen by remember(threadId) { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<ConversationTurn?>(null) }
-    var messageDetail by remember(threadId) { mutableStateOf<String?>(null) }
+    var messageMenuTarget by remember { mutableStateOf<MessageActionTarget?>(null) }
+    var deleteTarget by remember { mutableStateOf<DeleteTarget?>(null) }
+    var messageDetail by remember(threadId) { mutableStateOf<MessageDetailState?>(null) }
+    var replyTarget by remember(threadId) { mutableStateOf<ReplyTarget?>(null) }
 
     // 挂起期间服务端会拒绝新回合（`SteerRejectReason.HITL_PAUSED`），所以和「回合中」一样禁用输入。
     val blocked = shouldBlockChatInput(
@@ -554,9 +632,13 @@ fun ChatScreen(
                         modelsLoading = state.modelsLoading,
                         onSelectModel = viewModel::selectModel,
                         onSend = { text ->
+                            val outbound = replyTarget
+                                ?.let { buildReplyMessage(it.excerpt, text) }
+                                ?: text
+                            replyTarget = null
                             sendScrollSeq += 1
                             sendScrollRequest = sendScrollSeq to messages.lastOrNull()?.id
-                            viewModel.send(text)
+                            viewModel.send(outbound)
                         },
                         onCancel = viewModel::cancel,
                         onUploadFile = { filePicker.launch(arrayOf("*/*")) },
@@ -576,6 +658,8 @@ fun ChatScreen(
                         },
                         input = input,
                         onInputChange = { input = it },
+                        replyTarget = replyTarget,
+                        onCancelReply = { replyTarget = null },
                         inputFocused = inputFocused,
                         onInputFocusChange = { inputFocused = it },
                         onRemove = viewModel::removeAttachment,
@@ -647,11 +731,22 @@ fun ChatScreen(
                                 onMessageTap = ::hideKeyboard,
                                 onOpenMessageDetail = { text ->
                                     hideKeyboard()
-                                    messageDetail = text
+                                    messageDetail = MessageDetailState(text)
                                 },
                                 deleting = row.entities.any { it.id in deletingTurnIds },
-                                onMessageLongPress = {
-                                    if (!blocked) deleteTarget = viewModel.conversationTurn(row.entities.first().id)
+                                onMessageLongPress = { text, isUser, messageIds ->
+                                    if (!blocked) {
+                                        messageMenuTarget = MessageActionTarget(
+                                            text = text,
+                                            isUser = isUser,
+                                            entityIds = messageIds,
+                                            turn = if (isUser) {
+                                                viewModel.conversationTurn(messageIds.first())
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
                                 },
                             )
 
@@ -701,6 +796,7 @@ fun ChatScreen(
                 ChatNotice.Queued -> stringResource(R.string.chat_queued)
                 ChatNotice.AttachFailed -> stringResource(R.string.chat_attach_failed)
                 ChatNotice.TurnDeleted -> stringResource(R.string.chat_turn_deleted)
+                ChatNotice.ReplyHidden -> stringResource(R.string.chat_reply_hidden)
                 ChatNotice.DownloadStarted -> stringResource(R.string.chat_download_started)
                 ChatNotice.DownloadFailed -> stringResource(R.string.err_download_failed)
                 ChatNotice.PreviewFailed -> stringResource(R.string.chat_artifact_preview_failed)
@@ -729,7 +825,9 @@ fun ChatScreen(
                 name = rememberAssistantName(),
                 onClick = onOpenSettings,
                 statusColor = connectionColor(connection),
-                statusText = if (turnActive) stringResource(R.string.chat_turn_active) else null,
+                statusText = chatWorkStatus,
+                statusIcon = chatWorkStatusIcon,
+                statusBusy = chatWorkStatusBusy,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
@@ -764,32 +862,94 @@ fun ChatScreen(
         )
     }
 
-    messageDetail?.let { text ->
+    messageMenuTarget?.let { target ->
+        MessageActionSheet(
+            target = target,
+            onDismiss = { messageMenuTarget = null },
+            onReply = {
+                val excerpt = replyExcerpt(target.text)
+                if (excerpt.isNotBlank()) {
+                    replyTarget = ReplyTarget(
+                        id = target.entityIds.firstOrNull().orEmpty(),
+                        excerpt = excerpt,
+                    )
+                }
+                messageMenuTarget = null
+            },
+            onCopy = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                    as ClipboardManager
+                clipboard.setPrimaryClip(
+                    ClipData.newPlainText(
+                        context.getString(R.string.chat_action_copy),
+                        target.text,
+                    ),
+                )
+                Toast.makeText(context, R.string.chat_message_copied, Toast.LENGTH_SHORT).show()
+                messageMenuTarget = null
+            },
+            onSelectText = {
+                messageDetail = MessageDetailState(
+                    text = target.text,
+                    showSelectionHint = true,
+                )
+                messageMenuTarget = null
+            },
+            onDelete = {
+                messageMenuTarget = null
+                deleteTarget = target.toDeleteTarget()
+            },
+        )
+    }
+
+    messageDetail?.let { detail ->
         ChatMessageDetailDialog(
-            markdown = text,
+            markdown = detail.text,
+            showSelectionHint = detail.showSelectionHint,
             onClose = { messageDetail = null },
         )
     }
 
-    deleteTarget?.let { turn ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.chat_delete_turn_title)) },
-            text = { Text(stringResource(R.string.chat_delete_turn_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteTarget = null
-                        viewModel.deleteConversationTurn(turn)
-                    },
-                ) { Text(stringResource(R.string.action_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
+    deleteTarget?.let { target ->
+        when (target) {
+            is DeleteTarget.Turn -> AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text(stringResource(R.string.chat_delete_turn_title)) },
+                text = { Text(stringResource(R.string.chat_delete_turn_message)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            deleteTarget = null
+                            viewModel.deleteConversationTurn(target.turn)
+                        },
+                    ) { Text(stringResource(R.string.action_delete)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteTarget = null }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+
+            is DeleteTarget.Reply -> AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text(stringResource(R.string.chat_delete_reply_title)) },
+                text = { Text(stringResource(R.string.chat_delete_reply_message)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            deleteTarget = null
+                            viewModel.hideReply(target.messageIds)
+                        },
+                    ) { Text(stringResource(R.string.action_delete)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteTarget = null }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
     }
 
     artifactShare?.let { link ->
@@ -1485,6 +1645,8 @@ private fun ChatBottomBar(
     onTakePhoto: () -> Unit,
     input: TextFieldValue,
     onInputChange: (TextFieldValue) -> Unit,
+    replyTarget: ReplyTarget?,
+    onCancelReply: () -> Unit,
     inputFocused: Boolean,
     onInputFocusChange: (Boolean) -> Unit,
     onRemove: (UploadedAttachment) -> Unit,
@@ -1542,6 +1704,10 @@ private fun ChatBottomBar(
             if (pending != null) {
                 HitlCard(pending = pending, onResolve = onResolve)
             } else {
+                if (replyTarget != null) {
+                    ReplyQuoteBar(target = replyTarget, onCancel = onCancelReply)
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (busy || attachments.isNotEmpty()) {
                     AttachmentRow(
                         attachments = attachments,
@@ -1565,6 +1731,7 @@ private fun ChatBottomBar(
                     onTakePhoto = onTakePhoto,
                     input = input,
                     onInputChange = onInputChange,
+                    replyTargetId = replyTarget?.id,
                     onInputFocusChange = onInputFocusChange,
                 )
             }
@@ -2624,6 +2791,157 @@ private fun RouterTaskProgress.labelRes(): Int = when (this) {
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun MessageActionSheet(
+    target: MessageActionTarget,
+    onDismiss: () -> Unit,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onSelectText: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.chat_message_actions_title),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 6.dp),
+            ) {
+                Text(
+                    text = replyExcerpt(target.text, limit = MESSAGE_PREVIEW_MAX_CHARS)
+                        .ifBlank { stringResource(R.string.chat_message_no_text) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+            if (!target.isUser) {
+                MessageActionRow(
+                    imageVector = Icons.AutoMirrored.Filled.Reply,
+                    label = stringResource(R.string.chat_action_reply),
+                    enabled = target.text.isNotBlank(),
+                    onClick = onReply,
+                )
+            }
+            MessageActionRow(
+                imageVector = Icons.Filled.ContentCopy,
+                label = stringResource(R.string.chat_action_copy),
+                enabled = target.text.isNotBlank(),
+                onClick = onCopy,
+            )
+            MessageActionRow(
+                imageVector = Icons.Filled.TextFields,
+                label = stringResource(R.string.chat_action_select_text),
+                enabled = target.text.isNotBlank(),
+                onClick = onSelectText,
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            MessageActionRow(
+                imageVector = Icons.Filled.Delete,
+                label = stringResource(R.string.action_delete),
+                tint = MaterialTheme.colorScheme.error,
+                onClick = onDelete,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageActionRow(
+    imageVector: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    tint: Color? = null,
+    onClick: () -> Unit,
+) {
+    val color = if (enabled) {
+        tint ?: LocalContentColor.current
+    } else {
+        LocalContentColor.current.copy(alpha = 0.38f)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = imageVector,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = color,
+        )
+    }
+}
+
+@Composable
+private fun ReplyQuoteBar(
+    target: ReplyTarget,
+    onCancel: () -> Unit,
+) {
+    val quoteColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .drawBehind {
+                drawRect(
+                    color = quoteColor,
+                    size = Size(2.dp.toPx(), size.height),
+                )
+            }
+            .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.chat_reply_quote_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = target.excerpt,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(
+            onClick = onCancel,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = stringResource(R.string.chat_reply_cancel),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun InputRow(
     blocked: Boolean,
     canSend: Boolean,
@@ -2638,9 +2956,14 @@ private fun InputRow(
     onTakePhoto: () -> Unit,
     input: TextFieldValue,
     onInputChange: (TextFieldValue) -> Unit,
+    replyTargetId: String?,
     onInputFocusChange: (Boolean) -> Unit,
 ) {
     val sendable = !blocked && (input.text.isNotBlank() || canSend)
+    val replyFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(replyTargetId) {
+        if (replyTargetId != null) replyFocusRequester.requestFocus()
+    }
     var menuExpanded by remember { mutableStateOf(false) }
     var modelExpanded by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -2684,6 +3007,7 @@ private fun InputRow(
                         onValueChange = onInputChange,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(replyFocusRequester)
                             .onFocusChanged { state ->
                                 focused = state.isFocused
                                 if (state.isFocused) menuExpanded = false
@@ -3873,7 +4197,7 @@ private fun MessageBubble(
     onMessageTap: () -> Unit,
     onOpenMessageDetail: (String) -> Unit,
     deleting: Boolean,
-    onMessageLongPress: () -> Unit,
+    onMessageLongPress: (text: String, isUser: Boolean, messageIds: List<String>) -> Unit,
 ) {
     // 一个气泡可能由多条本地行合成（见 [buildChatRows]）。按 partsJson 记忆化：流式期间每 ~50ms
     //（spec §12 的合帧间隔）只有最后一条消息的内容变化，其余历史块直接命中缓存，不重新解析。
@@ -3908,10 +4232,11 @@ private fun MessageBubble(
     // 字号放大后要是不放宽，一条正文会被挤成又窄又高的一列。最终宽度仍受所在行的屏宽约束。
     val bubbleMaxWidth = BUBBLE_MAX_WIDTH * LocalDensity.current.fontScale.coerceAtLeast(1f)
     val bubbleColor = if (isUser) {
-        MaterialTheme.colorScheme.primaryContainer
+        MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.surfaceVariant
     }
+    val bubbleContentColor = if (isUser) Color.White else LocalContentColor.current
 
     Row(
         modifier = Modifier
@@ -3922,12 +4247,15 @@ private fun MessageBubble(
                 onClick = {
                     if (offerDetail) onOpenMessageDetail(detailText) else onMessageTap()
                 },
-                onLongClick = onMessageLongPress,
+                onLongClick = {
+                    onMessageLongPress(detailText, isUser, entities.map { it.id })
+                },
             ),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
     ) {
         Surface(
             color = bubbleColor,
+            contentColor = bubbleContentColor,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.widthIn(max = bubbleMaxWidth),
         ) {
@@ -4405,32 +4733,57 @@ private fun RoundOverview(
         }
     }
     val elapsed = if (streaming) (now - startedAt).coerceAtLeast(0L) else durationMs
-    val status = stringResource(
-        if (streaming) R.string.chat_round_running else R.string.chat_round_completed,
-    )
-    val title = elapsed?.let { "$status · ${thinkingDurationLabel(it)}" } ?: status
+    val phrase = if (streaming) {
+        stringResource(
+            THINKING_PHRASE_IDS[thinkingPhraseIndex(elapsed ?: 0L)],
+        )
+    } else {
+        null
+    }
+    val title = when {
+        elapsed == null -> stringResource(R.string.chat_reasoning)
+        streaming -> stringResource(
+            R.string.chat_round_streaming_title,
+            thinkingDurationLabel(elapsed),
+            phrase.orEmpty(),
+        )
+        else -> stringResource(
+            R.string.chat_round_completed_title,
+            thinkingDurationLabel(elapsed),
+        )
+    }
+    val quoteColor = if (streaming) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
             .clickable { expanded = !expanded }
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .drawBehind {
+                drawRect(
+                    color = quoteColor,
+                    size = Size(2.dp.toPx(), size.height),
+                )
+            }
+            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (streaming) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(12.dp),
                     strokeWidth = 2.dp,
                 )
             } else {
                 Icon(
                     imageVector = Icons.Filled.Check,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.size(13.dp),
                 )
             }
             Spacer(Modifier.width(6.dp))
@@ -4815,6 +5168,32 @@ private data class DisplayOptionLabel(
     val recommended: Boolean,
 )
 
+private fun MessageActionTarget.toDeleteTarget(): DeleteTarget =
+    if (isUser && turn != null) DeleteTarget.Turn(turn) else DeleteTarget.Reply(entityIds)
+
+/** 回复引用只带开头一段，避免把整篇长回复再塞回输入框和下一轮上下文。 */
+internal fun replyExcerpt(text: String, limit: Int = REPLY_QUOTE_MAX_CHARS): String {
+    val normalized = text
+        .replace(Regex("```[\\w+-]*\\s*"), " ")
+        .replace(Regex("!\\[([^]]*)]\\([^)]*\\)")) { it.groupValues[1] }
+        .replace(Regex("\\[([^]]+)]\\([^)]*\\)")) { it.groupValues[1] }
+        .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+        .replace(Regex("(?m)^\\s{0,3}>\\s?"), "")
+        .replace(Regex("[*_~`]"), "")
+        .replace("|", " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    if (normalized.length <= limit) return normalized
+    return normalized.take(limit).trimEnd() + "…"
+}
+
+/** 把引用原文和用户新输入合成一条 Markdown 引用块。 */
+internal fun buildReplyMessage(quote: String, message: String): String {
+    val quoted = quote.trim().lineSequence().joinToString("\n") { line -> "> $line" }
+    val body = message.trim()
+    return if (body.isEmpty()) quoted else "$quoted\n\n$body"
+}
+
 private val RECOMMENDED_SUFFIX =
     Regex("""\s*[（(]\s*(?:recommended|推荐)\s*[）)]\s*$""", RegexOption.IGNORE_CASE)
 
@@ -4828,6 +5207,8 @@ private fun displayOptionLabel(label: String): DisplayOptionLabel {
 
 private const val ROLE_USER = "user"
 private const val CARET = "▍"
+private const val REPLY_QUOTE_MAX_CHARS = 240
+private const val MESSAGE_PREVIEW_MAX_CHARS = 300
 
 /**
  * 拍照要写的临时文件（spec §14）。authority 必须与 `AndroidManifest.xml` 里那个
@@ -4848,6 +5229,28 @@ private fun hasPermission(context: Context, permission: String): Boolean =
 
 /** 短于这个耗时不值得在「思考过程」标题上显示（spec §11）。 */
 private const val MIN_THINKING_DURATION_MS = 1_000L
+
+/** 流式过程中每隔这么久换一句状态话术。 */
+internal const val THINKING_PHRASE_INTERVAL_MS = 7_000L
+
+private val THINKING_PHRASE_IDS = intArrayOf(
+    R.string.chat_thinking_phrase_1,
+    R.string.chat_thinking_phrase_2,
+    R.string.chat_thinking_phrase_3,
+    R.string.chat_thinking_phrase_4,
+    R.string.chat_thinking_phrase_5,
+    R.string.chat_thinking_phrase_6,
+    R.string.chat_thinking_phrase_7,
+    R.string.chat_thinking_phrase_8,
+)
+
+internal fun thinkingPhraseIndex(
+    elapsedMs: Long,
+    phraseCount: Int = THINKING_PHRASE_IDS.size,
+): Int {
+    if (phraseCount <= 0) return 0
+    return ((elapsedMs.coerceAtLeast(0L) / THINKING_PHRASE_INTERVAL_MS) % phraseCount).toInt()
+}
 
 /** 正文超过这个字符数就默认折叠（spec §12「长内容保护」、§19 第 17 条）。 */
 private const val LONG_TEXT_CHARS = 20_000

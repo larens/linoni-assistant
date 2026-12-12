@@ -7,6 +7,8 @@ import com.octopmobile.app.data.db.AttachmentEntity
 import com.octopmobile.app.data.db.AttachmentState
 import com.octopmobile.app.data.db.CompactMarkerDao
 import com.octopmobile.app.data.db.CompactMarkerEntity
+import com.octopmobile.app.data.db.HiddenMessageDao
+import com.octopmobile.app.data.db.HiddenMessageEntity
 import com.octopmobile.app.data.db.MessageDao
 import com.octopmobile.app.data.db.MessageEntity
 import com.octopmobile.app.data.db.MessageStatus
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -85,6 +88,7 @@ class ChatRepository(
     private val api: OctopApi,
     private val socket: ChatSocket,
     private val messageDao: MessageDao,
+    private val hiddenMessageDao: HiddenMessageDao,
     private val threadDao: ThreadDao,
     private val pendingOpDao: PendingOpDao,
     private val attachmentDao: AttachmentDao,
@@ -140,7 +144,15 @@ class ChatRepository(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeMessages(): Flow<List<MessageEntity>> =
-        _threadId.flatMapLatest { messageDao.observeByThread(it) }
+        _threadId.flatMapLatest { threadId ->
+            combine(
+                messageDao.observeByThread(threadId),
+                hiddenMessageDao.observeByThread(threadId),
+            ) { messages, hidden ->
+                val hiddenIds = hidden.mapTo(HashSet()) { it.messageId }
+                messages.filterNot { it.id in hiddenIds }
+            }
+        }
 
     /** 会话元数据（标题、模式、是否在跑）。由列表页回填过，这里只读不改。 */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -181,6 +193,7 @@ class ChatRepository(
         val draft = _threadId.value
         if (draft == serverThreadId) return
         messageDao.moveThread(draft, serverThreadId)
+        hiddenMessageDao.moveThread(draft, serverThreadId)
         attachmentDao.moveThread(draft, serverThreadId)
         pendingOpDao.moveThread(draft, serverThreadId)
         compactMarkerDao.moveThread(draft, serverThreadId)
@@ -566,6 +579,16 @@ class ChatRepository(
                 result
             }
         }
+    }
+
+    /** 只从本机会话流里隐藏选中的回复；服务端上下文不由这个接口处理。 */
+    suspend fun hideMessages(messageIds: List<String>) {
+        val ids = messageIds.distinct()
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        hiddenMessageDao.upsertAll(
+            ids.map { HiddenMessageEntity(threadId = threadId, messageId = it, hiddenAt = now) },
+        )
     }
 
     /** 只分享服务端已登记到该 thread 的 HTML 产物。 */

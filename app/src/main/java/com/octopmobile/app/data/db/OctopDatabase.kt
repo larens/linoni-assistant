@@ -23,6 +23,7 @@ import androidx.room.withTransaction
         ServerMemoryCacheEntity::class,
         AutomationTaskEntity::class,
         MessageEntity::class,
+        HiddenMessageEntity::class,
         CompactMarkerEntity::class,
         AttachmentEntity::class,
         PendingOpEntity::class,
@@ -35,7 +36,7 @@ import androidx.room.withTransaction
         ConversationTaskEntity::class,
         ConversationEventEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class OctopDatabase : RoomDatabase() {
@@ -47,6 +48,7 @@ abstract class OctopDatabase : RoomDatabase() {
     abstract fun serverMemoryCache(): ServerMemoryCacheDao
     abstract fun automationTasks(): AutomationTaskDao
     abstract fun messages(): MessageDao
+    abstract fun hiddenMessages(): HiddenMessageDao
     abstract fun attachments(): AttachmentDao
     abstract fun compactMarkers(): CompactMarkerDao
     abstract fun pendingOps(): PendingOpDao
@@ -66,6 +68,7 @@ abstract class OctopDatabase : RoomDatabase() {
     suspend fun clearAll() {
         withTransaction {
             messages().clear()
+            hiddenMessages().clear()
             threads().clear()
             threadTags().clear()
             memoryItems().clear()
@@ -401,6 +404,21 @@ abstract class OctopDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hidden_messages` (
+                        `threadId` TEXT NOT NULL,
+                        `messageId` TEXT NOT NULL,
+                        `hiddenAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`threadId`, `messageId`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun get(context: Context): OctopDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -420,6 +438,7 @@ abstract class OctopDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12,
                     MIGRATION_12_13,
+                    MIGRATION_13_14,
                 )
                     .build()
                     .also { instance = it }
