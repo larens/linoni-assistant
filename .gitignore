@@ -33,6 +33,9 @@ Thumbs.db
 # 日志
 *.log
 
+# 本地发布产物通过 GitHub Releases 分发，不入库
+/dist/
+
 # 设计过程、方案与取证文档只保留在本地，不发布到仓库
 /docs-internal/
 
