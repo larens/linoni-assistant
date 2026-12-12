@@ -107,6 +107,9 @@ class MiHealthCloudClient:
         xiaomi_user_id: str,
         pass_token: str,
         region: str = "cn",
+        c_user_id: str | None = None,
+        service_token: str | None = None,
+        ssecurity: str | None = None,
         timeout: float = 25.0,
         max_pages: int = 300,
     ) -> None:
@@ -122,6 +125,9 @@ class MiHealthCloudClient:
         self.max_pages = max_pages
         self._ssecurity = b""
         self._cookies = ""
+        self._preauth_c_user_id = str(c_user_id or "")
+        self._preauth_service_token = str(service_token or "")
+        self._preauth_ssecurity = str(ssecurity or "")
         self._http = httpx.Client(
             timeout=timeout,
             follow_redirects=False,
@@ -145,6 +151,18 @@ class MiHealthCloudClient:
         self._http.close()
 
     def connect(self) -> None:
+        if (
+            self._preauth_c_user_id
+            and self._preauth_service_token
+            and self._preauth_ssecurity
+        ):
+            self._ssecurity = base64.b64decode(self._preauth_ssecurity)
+            self._cookies = (
+                f"cUserId={self._preauth_c_user_id}; "
+                f"serviceToken={self._preauth_service_token}; "
+                "locale=zh_cn"
+            )
+            return
         response = self._http.get(
             LOGIN_URL,
             params={"_json": "true", "sid": "miothealth"},

@@ -813,6 +813,9 @@ def _sync_binding(
         xiaomi_user_id=str(credentials["xiaomi_user_id"]),
         pass_token=str(credentials["pass_token"]),
         region=str(credentials.get("region") or "cn"),
+        c_user_id=credentials.get("c_user_id"),
+        service_token=credentials.get("service_token"),
+        ssecurity=credentials.get("ssecurity"),
     ) as client:
         drafts: list[EventDraft] = []
         drafts.extend(_daily_events(client, start, now))
@@ -912,6 +915,29 @@ def _sync_binding(
     return {"upserted": upserted, **by_type}
 
 
+def _with_browser_session(credentials: dict[str, Any]) -> dict[str, Any]:
+    if not os.environ.get("OCTOP_XIAOMI_BROWSER_CDP"):
+        return credentials
+    try:
+        from xiaomi_health_browser import refresh_health_session
+
+        session = refresh_health_session()
+    except Exception:
+        LOG.warning(
+            "Xiaomi browser session refresh failed for agent=%s",
+            credentials.get("agent_id"),
+            exc_info=True,
+        )
+        return credentials
+    if str(session["xiaomi_user_id"]) != str(credentials["xiaomi_user_id"]):
+        LOG.warning(
+            "Xiaomi browser session user mismatch for agent=%s",
+            credentials.get("agent_id"),
+        )
+        return credentials
+    return {**credentials, **session}
+
+
 def sync(*, force_full: bool = False, publish_cards: bool = True) -> dict[str, dict[str, int]]:
     db_path = Path(os.environ.get("OCTOP_DB", "/opt/octop/octop.db"))
     pool = SqlitePool(db_path)
@@ -927,6 +953,7 @@ def sync(*, force_full: bool = False, publish_cards: bool = True) -> dict[str, d
         for key, credentials in bindings:
             agent_id = str(credentials["agent_id"])
             try:
+                credentials = _with_browser_session(credentials)
                 results[agent_id] = _sync_binding(
                     pool,
                     key=key,
