@@ -63,3 +63,10 @@ if "delete_checkpoint_turn" not in source:
     )
     source = source.replace(route_anchor, route + route_anchor, 1)
     path.write_text(source)
+
+
+# Multi-source proactive companion patch is applied after the turn-delete
+# route so it can reuse the same site-packages/backup conventions.
+from install_proactive_companion import install as _install_proactive_companion  # noqa: E402
+
+_install_proactive_companion()

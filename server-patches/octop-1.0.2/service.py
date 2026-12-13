@@ -1,0 +1,468 @@
+"""ProactiveCompanionService — multi-source proactive messages.
+
+The scheduler still decides *when* to run. This service decides *what* is
+worth saying by combining four signals that already live on the host:
+
+* recent life episodes (the original care source);
+* upcoming milestones from ``notes/纪念日数据库.json``;
+* new results from the user's interest monitors;
+* growth / open loops from the mobile daily diary.
+
+Candidates are deduplicated in ``proactive_push_log`` and filtered by
+per-source cooldowns. The LLM only writes the final wording.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
+
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from octop.i18n.loader import tr as i18n_tr
+from octop.infra.proactive.picker import EpisodePicker
+from octop.infra.proactive.sources import (
+    SOURCE_CARE,
+    ProactiveCandidate,
+    ProactiveSourceConfig,
+    diary_candidates,
+    format_candidates_for_prompt,
+    milestone_candidates,
+    news_candidates,
+    select_candidates,
+)
+from octop.infra.utils.llm_text import ainvoke_text
+from octop.infra.utils.locale import normalize_locale
+
+if TYPE_CHECKING:
+    from octop.infra.agents.manager import AgentManager
+    from octop.infra.db.repos.care_push import CarePushRepo
+    from octop.infra.gateway.gateway import Gateway
+
+logger = logging.getLogger(__name__)
+
+_MAX_MESSAGE_LEN = 320
+_DEFAULT_WINDOW_DAYS = 7
+_FALLBACK_WINDOW_DAYS = 30
+
+
+def _today_in_timezone(now: datetime, timezone_name: str, *, locale: str) -> str:
+    try:
+        local = now.astimezone(ZoneInfo(timezone_name))
+    except Exception:
+        local = now.astimezone()
+    if locale == "zh":
+        return local.strftime("%Y-%m-%d")
+    return local.strftime("%B %d, %Y")
+
+
+def _format_episodes_for_prompt(episodes: list[Any]) -> str:
+    lines: list[str] = []
+    for index, episode in enumerate(episodes, 1):
+        occurred = (
+            episode.occurred_at.strftime("%Y-%m-%d")
+            if episode.occurred_at
+            else "unknown date"
+        )
+        people = ", ".join(episode.people) if episode.people else ""
+        people_note = f"（涉及：{people}）" if people else ""
+        lines.append(
+            f"{index}. [{occurred}] {episode.summary}{people_note}\n"
+            f"   原话：{episode.verbatim_quote}\n"
+            f"   情绪：{episode.emotion}（强度 {episode.intensity}/5）"
+        )
+    return "\n\n".join(lines)
+
+
+def _source_config(config: Any) -> ProactiveSourceConfig:
+    return ProactiveSourceConfig(
+        care_enabled=bool(getattr(config, "care_enabled", True)),
+        milestone_enabled=bool(getattr(config, "milestone_enabled", True)),
+        news_enabled=bool(getattr(config, "news_enabled", True)),
+        diary_enabled=bool(getattr(config, "diary_enabled", True)),
+        milestone_lead_days=int(getattr(config, "milestone_lead_days", 7) or 7),
+        news_lookback_hours=int(getattr(config, "news_lookback_hours", 72) or 72),
+        diary_lookback_days=int(getattr(config, "diary_lookback_days", 3) or 3),
+        care_cooldown_hours=int(getattr(config, "care_cooldown_hours", 24) or 24),
+        milestone_cooldown_hours=int(
+            getattr(config, "milestone_cooldown_hours", 24) or 24
+        ),
+        news_cooldown_hours=int(getattr(config, "news_cooldown_hours", 12) or 12),
+        diary_cooldown_hours=int(getattr(config, "diary_cooldown_hours", 48) or 48),
+    )
+
+
+class ProactiveCareService:
+    """Build and push one proactive message per scheduler tick."""
+
+    def __init__(
+        self,
+        *,
+        gateway: Gateway,
+        care_push_repo: CarePushRepo,
+        agent_manager: AgentManager,
+        timezone: str = "Asia/Shanghai",
+        budget_gate: Any | None = None,
+        usage_repo: Any | None = None,
+    ) -> None:
+        self._gateway = gateway
+        self._care_push_repo = care_push_repo
+        self._agent_manager = agent_manager
+        self._timezone = timezone or "Asia/Shanghai"
+        self._budget_gate = budget_gate
+        self._usage_repo = usage_repo
+        self._picker = EpisodePicker(
+            top_k=3,
+            window_days=_DEFAULT_WINDOW_DAYS,
+            fallback_days=_FALLBACK_WINDOW_DAYS,
+        )
+
+    def replace_care_push_repo(self, care_push_repo: CarePushRepo) -> None:
+        self._care_push_repo = care_push_repo
+
+    async def _collect_candidates(
+        self,
+        *,
+        agent: Any,
+        agent_id: str,
+        user_id: int,
+        now: datetime,
+        config: ProactiveSourceConfig,
+    ) -> list[ProactiveCandidate]:
+        candidates: list[ProactiveCandidate] = []
+        memory = getattr(agent, "memory", None)
+
+        if config.care_enabled and memory is not None:
+            try:
+                episodes = memory.list_episodes(
+                    after=now - timedelta(days=_FALLBACK_WINDOW_DAYS),
+                    limit=200,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "ProactiveCareService: list_episodes failed agent=%s: %s",
+                    agent_id,
+                    exc,
+                )
+                episodes = []
+            if episodes:
+                try:
+                    pushed_ids = self._care_push_repo.list_pushed_episode_ids(
+                        agent_id, after_days=_FALLBACK_WINDOW_DAYS
+                    )
+                except Exception:
+                    pushed_ids = set()
+                picked = self._picker.pick(episodes, pushed_ids=pushed_ids, now=now)
+                if picked.episodes:
+                    context = _format_episodes_for_prompt(picked.episodes)
+                    candidates.append(
+                        ProactiveCandidate(
+                            source_type=SOURCE_CARE,
+                            source_key="episodes:"
+                            + ",".join(episode.id for episode in picked.episodes),
+                            title=f"最近 {len(picked.episodes)} 条生活片段",
+                            context=context,
+                            priority=30.0
+                            + max(float(episode.intensity) for episode in picked.episodes),
+                            occurred_at=max(
+                                (
+                                    episode.occurred_at
+                                    for episode in picked.episodes
+                                    if episode.occurred_at
+                                ),
+                                default=None,
+                            ),
+                        )
+                    )
+                    logger.info(
+                        "ProactiveCareService: care picker selected %d episodes agent=%s",
+                        len(picked.episodes),
+                        agent_id,
+                    )
+
+        if config.milestone_enabled:
+            raw_milestones = None
+            try:
+                workspace = getattr(agent, "workspace", None)
+                if workspace is not None:
+                    raw_milestones = await workspace.aread_text("notes/纪念日数据库.json")
+            except Exception as exc:
+                logger.debug(
+                    "ProactiveCareService: milestone file unavailable agent=%s: %s",
+                    agent_id,
+                    exc,
+                )
+            candidates.extend(
+                milestone_candidates(
+                    raw_milestones,
+                    now=now,
+                    timezone_name=self._timezone,
+                    default_lead_days=config.milestone_lead_days,
+                )
+            )
+
+        if config.news_enabled and int(user_id or 0) > 0:
+            try:
+                rows = self._care_push_repo.list_recent_interest_results(
+                    agent_id=agent_id,
+                    user_id=int(user_id),
+                    lookback_hours=config.news_lookback_hours,
+                )
+            except Exception as exc:
+                logger.debug(
+                    "ProactiveCareService: interest results unavailable agent=%s: %s",
+                    agent_id,
+                    exc,
+                )
+                rows = []
+            candidates.extend(
+                news_candidates(
+                    rows,
+                    now=now,
+                    lookback_hours=config.news_lookback_hours,
+                )
+            )
+
+        if config.diary_enabled and memory is not None:
+            try:
+                digests = memory.list_digests(period_kind="daily", limit=12)
+            except Exception as exc:
+                logger.debug(
+                    "ProactiveCareService: daily digests unavailable agent=%s: %s",
+                    agent_id,
+                    exc,
+                )
+                digests = []
+            candidates.extend(
+                diary_candidates(
+                    digests,
+                    now=now,
+                    timezone_name=self._timezone,
+                    lookback_days=config.diary_lookback_days,
+                )
+            )
+
+        return candidates
+
+    async def run(
+        self,
+        agent_id: str,
+        session_key: str,
+        *,
+        user_id: int | None = None,
+        config: Any | None = None,
+    ) -> None:
+        logger.info(
+            "ProactiveCareService: starting push agent=%s session=%s",
+            agent_id,
+            session_key,
+        )
+        if user_id is None:
+            parts = session_key.split(":", 3)
+            user_id = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+
+        try:
+            agent = self._agent_manager.get_agent(agent_id)
+        except Exception as exc:
+            logger.warning(
+                "ProactiveCareService: failed to get agent agent=%s: %s", agent_id, exc
+            )
+            return
+
+        now = datetime.now(UTC)
+        source_config = _source_config(config)
+        candidates = await self._collect_candidates(
+            agent=agent,
+            agent_id=agent_id,
+            user_id=int(user_id or 0),
+            now=now,
+            config=source_config,
+        )
+
+        try:
+            pushed_keys = self._care_push_repo.list_pushed_source_keys(
+                agent_id, after_days=400
+            )
+            last_pushed = self._care_push_repo.last_pushed_by_source(agent_id)
+        except Exception as exc:
+            logger.warning(
+                "ProactiveCareService: failed to read push log agent=%s: %s",
+                agent_id,
+                exc,
+            )
+            pushed_keys = set()
+            last_pushed = {}
+
+        selected = select_candidates(
+            candidates,
+            config=source_config,
+            pushed_keys=pushed_keys,
+            last_pushed=last_pushed,
+            now=now,
+        )
+        if not selected:
+            logger.info(
+                "ProactiveCareService: no eligible source this round agent=%s", agent_id
+            )
+            return
+        logger.info(
+            "ProactiveCareService: selected %s agent=%s",
+            [item.source_type for item in selected],
+            agent_id,
+        )
+
+        soul_md = ""
+        try:
+            workspace = getattr(agent, "workspace", None)
+            if workspace is not None:
+                soul_md = await workspace.aread_text("SOUL.md") or ""
+        except Exception as exc:
+            logger.debug(
+                "ProactiveCareService: failed to read SOUL.md agent=%s: %s",
+                agent_id,
+                exc,
+            )
+
+        agent_config = getattr(agent, "config", None)
+        raw_locale = (
+            getattr(agent_config, "locale", None) if agent_config is not None else None
+        )
+        locale = normalize_locale(str(raw_locale) if raw_locale is not None else None)
+        today_str = _today_in_timezone(now, self._timezone, locale=locale)
+        system_prompt = i18n_tr(
+            "proactive_care.system_prompt_sources",
+            locale,
+            today=today_str,
+            soul_md=soul_md.strip()
+            or ("（无 SOUL.md）" if locale == "zh" else "(no SOUL.md)"),
+        )
+
+        source_context = format_candidates_for_prompt(selected, locale=locale)
+        from octop.infra.conversation.budget import estimate_tokens  # noqa: PLC0415
+
+        estimated_input = estimate_tokens(system_prompt) + estimate_tokens(source_context)
+        budget_lease = None
+        if self._budget_gate is not None and int(user_id or 0) > 0:
+            try:
+                budget_lease = self._budget_gate.start(
+                    surface="proactive",
+                    agent_id=agent_id,
+                    user_id=int(user_id),
+                    source_id=f"proactive:{agent_id}",
+                )
+            except Exception as exc:
+                logger.warning(
+                    "ProactiveCareService: router budget blocked agent=%s: %s",
+                    agent_id,
+                    exc,
+                )
+                return
+
+        model_ref = agent.config.pick_default_model_ref()
+        try:
+            llm = agent.model_factory.get(model_ref)
+            messages = [
+                SystemMessage(content=system_prompt),
+                HumanMessage(content=source_context),
+            ]
+            message = await ainvoke_text(llm, messages, timeout=45.0)
+            message = message.strip()
+            if not message or message.upper() == "[SKIP]":
+                if budget_lease is not None:
+                    budget_lease.finish(actual_tokens=estimated_input, failed=False)
+                logger.info(
+                    "ProactiveCareService: model skipped this round agent=%s", agent_id
+                )
+                return
+            if len(message) > _MAX_MESSAGE_LEN:
+                message = message[:_MAX_MESSAGE_LEN].rstrip()
+            logger.info(
+                "ProactiveCareService: LLM generated message (%d chars) agent=%s: %s",
+                len(message),
+                agent_id,
+                message[:60] + "..." if len(message) > 60 else message,
+            )
+        except Exception as exc:
+            if budget_lease is not None:
+                budget_lease.finish(actual_tokens=estimated_input, failed=True)
+            logger.warning(
+                "ProactiveCareService: LLM call failed agent=%s: %s", agent_id, exc
+            )
+            return
+
+        actual_tokens = estimated_input + estimate_tokens(message)
+        if self._usage_repo is not None and int(user_id or 0) > 0:
+            try:
+                thread_id = (
+                    self._gateway.thread_registry.get_bound_thread_id(session_key) or ""
+                )
+                self._usage_repo.record(
+                    agent_id=agent_id,
+                    user_id=int(user_id),
+                    thread_id=thread_id,
+                    model=str(model_ref or ""),
+                    input_tokens=estimated_input,
+                    output_tokens=max(0, actual_tokens - estimated_input),
+                    source="proactive",
+                    trace_id=(budget_lease.trace_id if budget_lease is not None else None),
+                )
+            except Exception:
+                logger.warning(
+                    "ProactiveCareService: usage record failed agent=%s",
+                    agent_id,
+                    exc_info=True,
+                )
+
+        try:
+            await self._gateway.push_text_from_session(agent_id, session_key, message)
+        except Exception as exc:
+            if budget_lease is not None:
+                budget_lease.finish(actual_tokens=actual_tokens, failed=True)
+            logger.warning(
+                "ProactiveCareService: push failed agent=%s session=%s: %s",
+                agent_id,
+                session_key,
+                exc,
+            )
+            return
+        if budget_lease is not None:
+            budget_lease.finish(actual_tokens=actual_tokens, failed=False)
+
+        try:
+            self._care_push_repo.insert_sources(
+                agent_id=agent_id,
+                user_id=int(user_id or 0),
+                session_key=session_key,
+                sources=[
+                    (item.source_type, item.source_key, item.title) for item in selected
+                ],
+            )
+            episode_ids = [
+                episode_id
+                for item in selected
+                if item.source_type == SOURCE_CARE
+                for episode_id in item.source_key.removeprefix("episodes:").split(",")
+                if episode_id
+            ]
+            if episode_ids:
+                self._care_push_repo.insert(
+                    agent_id=agent_id,
+                    session_key=session_key,
+                    episode_ids=episode_ids,
+                )
+        except Exception as exc:
+            logger.warning(
+                "ProactiveCareService: failed to write push log agent=%s: %s",
+                agent_id,
+                exc,
+            )
+
+        logger.info(
+            "ProactiveCareService: push succeeded agent=%s session=%s sources=%s",
+            agent_id,
+            session_key,
+            [item.source_type for item in selected],
+        )
+
