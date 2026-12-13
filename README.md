@@ -2,23 +2,42 @@
 
 # Linoni Assistant
 
-**Linoni Personal Assistant — your gentle thought muse.**
+**自托管的个人 AI 助理，跑在 Android 上。**
+把「说目标 → 出计划 → 批准 → 后台执行 → 结果回到会话」收进一条时间线。
 
-Linoni 是自研的个人助理，仅服务端基于开源 [Octop](https://github.com/TencentCloud/Octop) 能力。Android 客户端、交互与工作流由 Linoni 自研；一个 APK 连接自己的 Linoni 服务端，把**主会话 Router、日程、Today、任务、记忆与日记**串成一条可执行的工作流。
-
-[![version](https://img.shields.io/badge/version-3.0.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
+[![GitHub stars](https://img.shields.io/github/stars/larens/linoni-assistant?style=social)](https://github.com/larens/linoni-assistant/stargazers)
+[![version](https://img.shields.io/badge/version-3.1.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
 [![platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84)](#快速开始)
 [![license](https://img.shields.io/badge/license-MIT-111827)](LICENSE)
 
-[快速开始](#快速开始) · [系统架构](#系统架构) · [Router 模式](#router-模式一个主会话多个隐藏-worker) · [English](README.en.md)
+[60 秒看懂](#60-秒看懂) · [界面预览](#界面预览) · [快速开始](#快速开始) · [系统架构](#系统架构) · [English](README.en.md)
 
 </div>
 
 ![Linoni Assistant overview](assets/readme/octop-overview.svg)
 
-它不是只包一层 WebView 的网页壳。装上、填入自己的 Linoni 服务端地址、登录后，你可以在手机上直接派活，看到 Agent 的思考、工具调用和真实执行结果；也可以让服务端按计划替你整理日程、生成日报，并把结果沉淀为长期记忆。
+## 60 秒看懂
 
-当前移动端版本：**v3.0.0**。这一版把稳定主会话设为默认入口：Router 在一条时间线里决定直接回答、生成只读计划或发起任务审批，具体执行交给隐藏 Worker 和可选专家，结果再回到主会话。上下文压缩摘要会同步沉淀到服务端长期记忆，任务页按 `推荐 / 进行中 / 已暂停 / 已完成` 组织，设置页的“内容”分组集中提供产物、知识库和 Token 统计，四个主页页头统一提供助手设置入口。角色卡把调研、分析等角色绑定到不同的专家 Agent，只读 MCP 工具按白名单限定，设置页里可以直接查看和更换专家。
+Linoni 不是又一个聊天客户端。Android 客户端和交互由 Linoni 自研，服务端基于开源 [Octop](https://github.com/TencentCloud/Octop) 的会话与执行能力；一个 APK 连接自己的实例，把会话、日程、Today、任务、记忆与日记串成一条可执行的工作流。
+
+- **能执行，不只是能聊**：复杂目标先生成带预算和依赖的只读计划；写操作生成任务级审批卡，批准后绑定动作哈希和一次性回执，断网或重试不会让已批准的任务重复执行。原生 Compose 界面，不是 WebView 套壳。
+- **一个入口，四条主线**：会话、Today、任务、记忆共用同一份服务端状态。Worker 和 Thread 留在后台，用户只需要面对一条时间线。
+- **数据在自己的服务器上**：不做遥测；会话真值和长期记忆在服务端，第三方账号凭据不进入 Android 客户端。
+
+**适合**：愿意自托管、想把 Agent 真正用在日程、任务、健康和日记上的 Android 用户与开发者。
+**不适合**：想要开箱即用、不准备部署服务端的人；目前也还没有 iOS 客户端。
+
+> 如果这个项目对你有用，点个 ⭐ 是最省力的支持。想要 iOS、厂商推送或并行计划？在 issue 里说一声——真实使用场景比 star 数更能决定下一版先做什么。
+
+## 界面预览
+
+**Router：说目标 → 出计划 → 批准 → 后台执行**
+
+<img src="https://raw.githubusercontent.com/larens/linoni-assistant/main/assets/readme/router-hero.png" alt="Router 主会话、Worker 执行计划和任务推荐" width="100%">
+
+**Today：资讯、阅读、健康与饮食收束成卡片流**
+
+<img src="https://raw.githubusercontent.com/larens/linoni-assistant/main/assets/readme/today-cards.png" alt="Today 把行业信号、阅读周报、健康周报和饮食周报收束成一条卡片流" width="100%">
 
 ## 核心能力
 
@@ -32,6 +51,8 @@ Linoni 是自研的个人助理，仅服务端基于开源 [Octop](https://githu
 | **内容与统计** | 在设置里查看跨会话产物、服务端 Token 用量和知识库文档，按时间范围、专家和模型拆分用量 |
 | **连接应用** | 按来源授权系统日历、使用时间、通讯录、文件、位置、通知、短信和闹钟；iOS/Mac 分期接入 |
 | **系统集成** | 分享入口、App Shortcuts、深链和长任务前台通知 |
+
+当前移动端版本 **v3.1.0**：新增会话消息操作、助手工作状态、Today 生活卡片，以及设置里的 Token 统计与知识库入口。
 
 ## 系统架构
 
@@ -177,7 +198,11 @@ Token 统计和知识库目前都是只读视图，直接读取服务端对应�
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/larens/linoni-assistant/releases) 下载最新 `Linoni.apk`（当前 v3.0.0）。
+Linoni 由 **Android 客户端 + 自托管服务端** 两部分组成。只装 APK 不能独立工作；如果还没有实例，请先看 [服务端要求](#服务端要求)。
+
+装之前确认三件事：Android 8.0+；有一个 HTTPS 可访问的 Linoni 服务端；接受登录的是你自己的实例，而不是公共托管服务。
+
+1. 从 [Releases](https://github.com/larens/linoni-assistant/releases) 下载最新 `Linoni.apk`（当前 v3.1.0）。
 2. 安装 APK；首次安装可能需要允许“安装未知来源应用”。
 3. 填入 Linoni 服务端地址，例如 `https://linoni.example.com`，然后连接并登录。
    - 会自动补全 `https://` 并去掉尾部 `/`
@@ -372,5 +397,7 @@ twa/                    # 可选的 TWA 构建
 - 改动 Router、Today 或审批语义时，同步更新相关文档和中英文 README。
 
 ## License
+
+如果 Linoni 对你有用，点个 ⭐ 是最省力的支持；也欢迎在 issue 里留下你的使用场景。
 
 [MIT](LICENSE)

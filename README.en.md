@@ -2,23 +2,42 @@
 
 # Linoni Assistant
 
-**Linoni Personal Assistant — your gentle thought muse.**
+**A self-hosted personal AI assistant that runs on Android.**
+One timeline for goal → plan → approval → background execution → result.
 
-Linoni is a self-developed personal assistant; only the server layer builds on the open-source [Octop](https://github.com/TencentCloud/Octop) capability. The Android client, interaction model, and workflows are built by Linoni. One APK connects to your Linoni server and brings **Router main conversation, calendar, Today, tasks, memory, and daily diaries** into one executable workflow.
-
-[![version](https://img.shields.io/badge/version-3.0.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
-[![platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84)](#getting-started)
+[![GitHub stars](https://img.shields.io/github/stars/larens/linoni-assistant?style=social)](https://github.com/larens/linoni-assistant/stargazers)
+[![version](https://img.shields.io/badge/version-3.1.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
+[![platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84)](#quick-start)
 [![license](https://img.shields.io/badge/license-MIT-111827)](LICENSE)
 
-[Getting started](#getting-started) · [Architecture](#architecture) · [Router mode](#router-mode-one-main-conversation-many-hidden-workers) · [中文](README.md)
+[60-second overview](#60-second-overview) · [Preview](#preview) · [Quick start](#quick-start) · [Architecture](#architecture) · [中文](README.md)
 
 </div>
 
 ![Linoni Assistant overview](assets/readme/octop-overview.svg)
 
-It is more than a WebView wrapper. Install the app, enter your Linoni server address, and sign in. You can assign work from your phone, watch the agent reason and call tools, inspect real execution results, and let the server organize your calendar, produce daily reviews, and retain useful context over time.
+## 60-second overview
 
-Current mobile version: **v3.0.0**. This release makes the stable main conversation the default entry: the Router decides whether to answer directly, propose a read-only plan, or request task approval, while hidden Workers and optional experts execute the work and return results to the main conversation. Compaction summaries are also persisted into server-side long-term memory; Tasks is grouped into Recommended / In progress / Paused / Completed, while Settings → Content collects artifacts, knowledge bases, and token usage, and all four main pages expose the assistant settings entry. Role cards bind roles such as research and analysis to specific expert agents; read-only MCP tools are limited by an allowlist and can be reviewed or reassigned from Settings.
+Linoni is not another chat client. The Android client and interaction model are built by Linoni; the server builds on the open-source [Octop](https://github.com/TencentCloud/Octop) conversation and execution capability. One APK connects to your own instance and turns conversations, calendar, Today, tasks, memory, and diaries into one executable workflow.
+
+- **Executes, not just chats**: Complex goals first become read-only plans with budgets and dependencies; writes produce task-level approval cards, and approval binds an action hash and a one-time receipt, so a dropped connection or retry cannot execute an approved task twice. Native Compose UI, not a WebView wrapper.
+- **One entry, four surfaces**: Conversations, Today, Tasks, and Memory share one server-side state. Workers and Threads stay in the background; users face a single timeline.
+- **Your data on your server**: No telemetry. Conversation truth and long-term memory live on the server, and third-party account credentials never enter the Android client.
+
+**Good fit**: Android users and developers who are willing to self-host and want an agent that actually handles calendar, tasks, health, and diaries.
+**Not a fit**: people who want a turnkey hosted app with no server to deploy; there is no iOS client yet.
+
+> If this project is useful to you, a ⭐ is the easiest way to support it. Want iOS, vendor push, or parallel plans? Open an issue—real usage matters more than star count when deciding what comes next.
+
+## Preview
+
+**Router: state a goal → get a plan → approve → run in the background**
+
+<img src="https://raw.githubusercontent.com/larens/linoni-assistant/main/assets/readme/router-hero.png" alt="Router main conversation, Worker execution plan, and task recommendations" width="100%">
+
+**Today: signals, reading, health, and diet folded into one card feed**
+
+<img src="https://raw.githubusercontent.com/larens/linoni-assistant/main/assets/readme/today-cards.png" alt="Today turns industry signals, reading, health, and diet weekly reports into one card feed" width="100%">
 
 ## Core capabilities
 
@@ -32,6 +51,8 @@ Current mobile version: **v3.0.0**. This release makes the stable main conversat
 | **Content and usage** | Review cross-conversation artifacts, server-side token usage, and knowledge-base documents from Settings; break usage down by time range, expert, and model |
 | **Connected apps** | Authorize calendar, usage, contacts, files, location, notifications, SMS, and alarms per source; iOS/Mac follow in phases |
 | **System integration** | Share target, App Shortcuts, deep links, and long-running foreground notifications |
+
+Current mobile version **v3.1.0**: message actions, assistant work status, Today life cards, plus token usage and knowledge-base entries in Settings.
 
 ## Architecture
 
@@ -177,7 +198,11 @@ The Android manifest **does not request Health Connect permissions**, and the ph
 
 ## Getting started
 
-1. Download the latest `Linoni.apk` from [Releases](https://github.com/larens/linoni-assistant/releases) (currently v3.0.0).
+Linoni is an **Android client + self-hosted server**. The APK cannot work on its own; if you do not have an instance yet, read [Server requirements](#server-requirements) first.
+
+Before installing, confirm three things: Android 8.0+; an HTTPS-reachable Linoni server; and that you are signing in to your own instance, not a hosted service.
+
+1. Download the latest `Linoni.apk` from [Releases](https://github.com/larens/linoni-assistant/releases) (currently v3.1.0).
 2. Install it. You may need to allow installation from unknown sources.
 3. Enter your Linoni server address, for example `https://linoni.example.com`, then connect and sign in.
    - `https://` is added automatically and a trailing `/` is removed.
@@ -372,5 +397,7 @@ The repository uses CodeGraph's tree-sitter symbol graph as its code map. The 20
 - When Router, Today, or approval semantics change, update the related docs and both READMEs.
 
 ## License
+
+If Linoni is useful to you, a ⭐ is the easiest way to support it; opening an issue with your use case helps just as much.
 
 [MIT](LICENSE)
