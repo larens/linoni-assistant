@@ -489,9 +489,13 @@ class ChatRepository(
                         pending?.let { _hitl.value = it }
                     }
 
-                    val entities = page.messages.mapIndexed { index, dto ->
-                        dto.toEntity(agentId, index, threadId, json)
-                    }
+                    // 服务端可能同时返回分段的 AI 消息和一份无 id 的整轮聚合副本，
+                    // 这里先收敛成一份；分页 offset 仍按服务端原始条数推进。
+                    val rawCount = page.messages.size
+                    val entities = dropSyntheticHistoryDuplicates(page.messages)
+                        .mapIndexed { index, dto ->
+                            dto.toEntity(agentId, index, threadId, json)
+                        }
                     if (entities.isNotEmpty()) messageDao.upsertAll(entities)
 
                     // 服务端已经完整承接这一轮了，本地那份流式期间落下的占位行才该退场，否则重复两条。
@@ -517,7 +521,7 @@ class ChatRepository(
                     }
 
                     return ApiResult.Ok(
-                        HistoryPage(count = entities.size, hasMore = page.hasMore, loading = false),
+                        HistoryPage(count = rawCount, hasMore = page.hasMore, loading = false),
                     )
                 }
             }
