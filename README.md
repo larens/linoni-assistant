@@ -2,23 +2,43 @@
 
 # Linoni Assistant
 
-**Linoni Personal Assistant — your gentle thought muse.**
+**自托管的个人 AI 助理，跑在 Android 上。**
+把「说目标 → 出计划 → 批准 → 后台执行 → 结果回到会话」收进一条时间线。
 
-Linoni 是自研的个人助理，仅服务端基于开源 [Octop](https://github.com/TencentCloud/Octop) 能力。Android 客户端、交互与工作流由 Linoni 自研；一个 APK 连接自己的 Linoni 服务端，把**主会话 Router、日程、Today、任务、记忆与日记**串成一条可执行的工作流。
-
-[![version](https://img.shields.io/badge/version-3.0.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
+[![GitHub stars](https://img.shields.io/github/stars/larens/linoni-assistant?style=social)](https://github.com/larens/linoni-assistant/stargazers)
+[![version](https://img.shields.io/badge/version-3.1.1-2563eb)](https://github.com/larens/linoni-assistant/releases)
 [![platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84)](#快速开始)
 [![license](https://img.shields.io/badge/license-MIT-111827)](LICENSE)
 
-[快速开始](#快速开始) · [系统架构](#系统架构) · [Router 模式](#router-模式一个主会话多个隐藏-worker) · [English](README.en.md)
+[60 秒看懂](#60-秒看懂) · [界面预览](#界面预览) · [快速开始](#快速开始) · [系统架构](#系统架构) · [English](README.en.md)
 
 </div>
 
 ![Linoni Assistant overview](assets/readme/octop-overview.svg)
 
-它不是只包一层 WebView 的网页壳。装上、填入自己的 Linoni 服务端地址、登录后，你可以在手机上直接派活，看到 Agent 的思考、工具调用和真实执行结果；也可以让服务端按计划替你整理日程、生成日报，并把结果沉淀为长期记忆。
+## 60 秒看懂
 
-当前移动端版本：**v3.0.0**。这一版把稳定主会话设为默认入口：Router 在一条时间线里决定直接回答、生成只读计划或发起任务审批，具体执行交给隐藏 Worker 和可选专家，结果再回到主会话。上下文压缩摘要会同步沉淀到服务端长期记忆，任务页按 `推荐 / 进行中 / 已暂停 / 已完成` 组织，设置页的“内容”分组集中提供产物、知识库和 Token 统计，四个主页页头统一提供助手设置入口。角色卡把调研、分析等角色绑定到不同的专家 Agent，只读 MCP 工具按白名单限定，设置页里可以直接查看和更换专家。
+Linoni 不是又一个聊天客户端。Android 客户端和交互由 Linoni 自研，服务端基于开源 [Octop](https://github.com/TencentCloud/Octop) 的会话与执行能力；一个 APK 连接自己的实例，把会话、日程、Today、任务、记忆与日记串成一条可执行的工作流。
+
+- **能执行，不只是能聊**：复杂目标先生成带预算和依赖的只读计划；写操作生成任务级审批卡，批准后绑定动作哈希和一次性回执，断网或重试不会让已批准的任务重复执行。原生 Compose 界面，不是 WebView 套壳。
+- **一个入口，四条主线**：会话、Today、任务、记忆共用同一份服务端状态。Worker 和 Thread 留在后台，用户只需要面对一条时间线。
+- **会主动开口**：生活片段、里程碑、关注新闻和日记成长会在合适的时候变成一条具体留言；频率、时段和来源都能在手机上调整。
+- **数据在自己的服务器上**：不做遥测；会话真值和长期记忆在服务端，第三方账号凭据不进入 Android 客户端。
+
+**适合**：愿意自托管、想把 Agent 真正用在日程、任务、健康和日记上的 Android 用户与开发者。
+**不适合**：想要开箱即用、不准备部署服务端的人；目前也还没有 iOS 客户端。
+
+> 如果这个项目对你有用，点个 ⭐ 是最省力的支持。想要 iOS、厂商推送或并行计划？在 issue 里说一声——真实使用场景比 star 数更能决定下一版先做什么。
+
+## 界面预览
+
+**Router：说目标 → 出计划 → 批准 → 后台执行**
+
+<img src="https://raw.githubusercontent.com/larens/linoni-assistant/main/assets/readme/router-hero.png" alt="Router 主会话、Worker 执行计划和任务推荐" width="100%">
+
+**Today：资讯、阅读、健康与饮食收束成卡片流**
+
+<img src="https://raw.githubusercontent.com/larens/linoni-assistant/main/assets/readme/today-cards.png" alt="Today 把行业信号、阅读周报、健康周报和饮食周报收束成一条卡片流" width="100%">
 
 ## 核心能力
 
@@ -29,9 +49,12 @@ Linoni 是自研的个人助理，仅服务端基于开源 [Octop](https://githu
 | **角色卡与专家** | 每个角色绑定一位专家 Agent，只读 MCP 工具由白名单限定；手机设置里可查看角色卡并更换专家 |
 | **日程与 Today** | 把日程、任务、健康与关注动态收束成“现在要处理什么”的注意力收件箱 |
 | **记忆与总结日记** | 查看服务端画像、最近 7 天日记和每天从会话里提炼出的收获 |
+| **主动陪伴** | 按生活片段、里程碑、关注新闻和日记成长主动留言；可设置低频/标准/高频、活跃时段和内容来源 |
 | **内容与统计** | 在设置里查看跨会话产物、服务端 Token 用量和知识库文档，按时间范围、专家和模型拆分用量 |
 | **连接应用** | 按来源授权系统日历、使用时间、通讯录、文件、位置、通知、短信和闹钟；iOS/Mac 分期接入 |
 | **系统集成** | 分享入口、App Shortcuts、深链和长任务前台通知 |
+
+当前移动端版本 **v3.1.1**：新增主动陪伴设置，可调整留言频率、活跃时段和内容来源；服务端会结合生活片段、里程碑、关注新闻和日记成长选择是否开口。
 
 ## 系统架构
 
@@ -163,6 +186,26 @@ Token 统计和知识库目前都是只读视图，直接读取服务端对应�
 
 本机数据层还支持四类结构化记忆：人物、项目、偏好和承诺，并保留可追溯的来源会话。服务端画像与本地记忆各自负责不同层次的信息，界面不会把推测内容当成用户已经确认的事实。
 
+## 主动陪伴：从被动响应到适时开口
+
+主动留言不是随机推送一句“在吗”。服务端会先收集四类信号，再决定这一轮有没有值得打扰你的内容：
+
+- **生活关心**：从最近的会话 episode 里找需要跟进的具体事件，而不是泛泛问候。
+- **里程碑**：读取工作区 `notes/纪念日数据库.json`，支持公历、农历映射和提前提醒；生日、纪念日、成就日会在合适的时间出现。
+- **关注新闻**：只使用兴趣监控在基线之后发现的新结果，并保留原文链接；首次抓取只建立基线，不会把旧结果当成新闻发出来。
+- **日记成长**：从每日总结日记里挑出 `growth / 未闭环` 的内容，继续上次没有做完的事，而不是复述整篇日记。
+
+服务端按优先级、来源冷却时间和去重记录选择候选，再由模型写成一条具体、不说教的留言。重复内容会记进 `proactive_push_log`，同一个来源不会反复打扰。
+
+手机端在 `设置 → 主动消息` 里控制节奏：
+
+- 允许主动留言的开关。
+- 低频、标准、高频三档频率，以及最早和最晚的活跃时段。
+- 生活关心、里程碑、关注新闻、日记成长四个来源开关。
+- 里程碑提前提醒天数；保存后新的频率立即生效。
+
+这套链路和 Today、任务、记忆共用服务端状态。主动留言不是另一套孤立的通知系统，而是把已经发生的对话、日记和关注主题继续用起来。
+
 ## 健康一览
 
 健康数据采用“服务端优先”的架构：小米运动健康云同步到 Linoni 服务端，写入 `mobile_events`，再由服务端生成 Today 卡片。Android 只读取自己的 Linoni 登录态，不接触小米账号、Cookie、`passToken`、`serviceToken` 或 `ssecurity`。
@@ -177,7 +220,11 @@ Token 统计和知识库目前都是只读视图，直接读取服务端对应�
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/larens/linoni-assistant/releases) 下载最新 `Linoni.apk`（当前 v3.0.0）。
+Linoni 由 **Android 客户端 + 自托管服务端** 两部分组成。只装 APK 不能独立工作；如果还没有实例，请先看 [服务端要求](#服务端要求)。
+
+装之前确认三件事：Android 8.0+；有一个 HTTPS 可访问的 Linoni 服务端；接受登录的是你自己的实例，而不是公共托管服务。
+
+1. 从 [Releases](https://github.com/larens/linoni-assistant/releases) 下载最新 `Linoni.apk`（当前 v3.1.1）。
 2. 安装 APK；首次安装可能需要允许“安装未知来源应用”。
 3. 填入 Linoni 服务端地址，例如 `https://linoni.example.com`，然后连接并登录。
    - 会自动补全 `https://` 并去掉尾部 `/`
@@ -372,5 +419,7 @@ twa/                    # 可选的 TWA 构建
 - 改动 Router、Today 或审批语义时，同步更新相关文档和中英文 README。
 
 ## License
+
+如果 Linoni 对你有用，点个 ⭐ 是最省力的支持；也欢迎在 issue 里留下你的使用场景。
 
 [MIT](LICENSE)

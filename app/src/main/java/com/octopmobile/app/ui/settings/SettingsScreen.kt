@@ -78,6 +78,7 @@ fun SettingsScreen(
     onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onOpenProactive: () -> Unit,
     onOpenRouterRoster: () -> Unit,
     onOpenArtifacts: () -> Unit,
     onOpenKnowledge: () -> Unit,
@@ -146,6 +147,11 @@ fun SettingsScreen(
                 SettingsLink(
                     title = stringResource(R.string.settings_notification_title),
                     onClick = onOpenNotifications,
+                )
+                SettingsLink(
+                    title = stringResource(R.string.proactive_care_title),
+                    subtitle = stringResource(R.string.proactive_care_settings_summary),
+                    onClick = onOpenProactive,
                 )
                 SettingsLink(
                     title = stringResource(R.string.settings_router_roster_title),

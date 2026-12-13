@@ -18,6 +18,7 @@ import com.octopmobile.app.ui.settings.KnowledgeBaseScreen
 import com.octopmobile.app.ui.settings.MobileDataSettingsScreen
 import com.octopmobile.app.ui.settings.NotificationSettingsScreen
 import com.octopmobile.app.ui.settings.ProfileSettingsScreen
+import com.octopmobile.app.ui.settings.ProactiveCareSettingsScreen
 import com.octopmobile.app.ui.settings.RouterRosterScreen
 import com.octopmobile.app.ui.settings.ServerSettingsScreen
 import com.octopmobile.app.ui.settings.SettingsScreen
@@ -144,6 +145,7 @@ fun OctopNavHost(
                 onOpenAppearance = { navController.navigate(Routes.SETTINGS_APPEARANCE) },
                 onOpenAbout = { navController.navigate(Routes.SETTINGS_ABOUT) },
                 onOpenNotifications = { navController.navigate(Routes.SETTINGS_NOTIFICATIONS) },
+                onOpenProactive = { navController.navigate(Routes.SETTINGS_PROACTIVE) },
                 onOpenRouterRoster = { navController.navigate(Routes.SETTINGS_ROUTER_ROSTER) },
                 onOpenArtifacts = { navController.navigate(Routes.SETTINGS_ARTIFACTS) },
                 onOpenKnowledge = { navController.navigate(Routes.SETTINGS_KNOWLEDGE) },
@@ -175,6 +177,10 @@ fun OctopNavHost(
 
         composable(Routes.SETTINGS_NOTIFICATIONS) {
             NotificationSettingsScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.SETTINGS_PROACTIVE) {
+            ProactiveCareSettingsScreen(onBack = { navController.popBackStack() })
         }
 
         composable(Routes.SETTINGS_VOICE) {

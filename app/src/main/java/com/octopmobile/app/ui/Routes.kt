@@ -23,6 +23,7 @@ object Routes {
     const val SETTINGS_ABOUT = "settings/about"
     const val SETTINGS_SERVER = "settings/server"
     const val SETTINGS_NOTIFICATIONS = "settings/notifications"
+    const val SETTINGS_PROACTIVE = "settings/proactive"
     const val SETTINGS_VOICE = "settings/voice"
     const val SETTINGS_ROUTER_ROSTER = "settings/router-roster"
     const val SETTINGS_ARTIFACTS = "settings/artifacts"

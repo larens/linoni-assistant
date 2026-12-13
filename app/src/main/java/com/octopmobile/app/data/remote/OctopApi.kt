@@ -32,6 +32,8 @@ import com.octopmobile.app.data.remote.dto.KnowledgePreviewDto
 import com.octopmobile.app.data.remote.dto.MobileIngestBatchBody
 import com.octopmobile.app.data.remote.dto.MobileIngestBatchResponse
 import com.octopmobile.app.data.remote.dto.PlanAssignmentBody
+import com.octopmobile.app.data.remote.dto.ProactiveCareDto
+import com.octopmobile.app.data.remote.dto.ProactiveCareUpdateBody
 import com.octopmobile.app.data.remote.dto.VerifyPlanItemBody
 import com.octopmobile.app.data.remote.dto.MainConversationDto
 import com.octopmobile.app.data.remote.dto.RenameThreadBody
@@ -1054,6 +1056,24 @@ class OctopApi(
         Request.Builder().url(url(API, AGENTS, agentId, INTEREST_MONITORS, monitorId)).delete().build(),
     )
 
+    suspend fun proactiveCare(agentId: String): ApiResult<ProactiveCareDto> = execute(
+        request = Request.Builder()
+            .url(url(API, AGENTS, agentId, PROACTIVE_CARE))
+            .build(),
+        deserializer = ProactiveCareDto.serializer(),
+    )
+
+    suspend fun updateProactiveCare(
+        agentId: String,
+        body: ProactiveCareUpdateBody,
+    ): ApiResult<ProactiveCareDto> = execute(
+        request = Request.Builder()
+            .url(url(API, AGENTS, agentId, PROACTIVE_CARE))
+            .put(json.encodeToString(ProactiveCareUpdateBody.serializer(), body).toRequestBody(JSON_MEDIA_TYPE))
+            .build(),
+        deserializer = ProactiveCareDto.serializer(),
+    )
+
     /**
      * 附件上传（`POST /api/agents/{agent_id}/upload`）。
      * multipart 字段名固定 `file`（`routers/uploads.py:59-83`）。返回的
@@ -1297,6 +1317,7 @@ class OctopApi(
         private const val TODAY = "today"
         private const val CARDS = "cards"
         private const val INTEREST_MONITORS = "interest-monitors"
+        private const val PROACTIVE_CARE = "proactive-care"
         private const val RUN = "run"
         private const val CHAT = "chat"
         private const val HITL = "hitl"
