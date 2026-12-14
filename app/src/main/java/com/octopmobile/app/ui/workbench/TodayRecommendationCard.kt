@@ -77,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -127,9 +129,13 @@ internal fun TodayRecommendationCard(
     val shareScope = rememberCoroutineScope()
     val cardLayer = rememberGraphicsLayer()
     val shareBackground = MaterialTheme.colorScheme.background
+    val cornerRadiusPx = with(LocalDensity.current) { 22.dp.toPx() }
     val captureCard = Modifier.drawWithContent {
         cardLayer.record {
-            drawRect(shareBackground)
+            drawRoundRect(
+                color = shareBackground,
+                cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
+            )
             this@drawWithContent.drawContent()
         }
         drawLayer(cardLayer)
