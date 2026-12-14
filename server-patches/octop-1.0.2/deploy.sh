@@ -55,12 +55,15 @@ cp artifact_shares.py "$site/api/routers/artifact_shares.py"
 /opt/octop/venv/bin/python install_router_phase35.py
 /opt/octop/venv/bin/python install_router_phase4.py
 /opt/octop/venv/bin/python install_butler_dispatch.py
+/opt/octop/venv/bin/python install_peer_budget.py
 /opt/octop/venv/bin/python install_router_collaboration.py
 /opt/octop/venv/bin/python install_router_worker_mcp.py
 /opt/octop/venv/bin/python install_compaction_memory.py
 /opt/octop/venv/bin/python install_conversation_efficiency.py
 /opt/octop/venv/bin/python install_feishu_group_monitor.py
 /opt/octop/venv/bin/python install_usage_today_cards.py
+/opt/octop/venv/bin/python install_life_today_cards.py
+/opt/octop/venv/bin/python install_today_recommendations.py
 if [ -f install_weread_reading.py ]; then
   /opt/octop/venv/bin/python install_weread_reading.py
 fi
@@ -75,12 +78,15 @@ OCTOP_HOME=/opt/octop OCTOP_DB_PATH=/opt/octop/octop.db \
   "$site/infra/today/cards.py" \
   "$site/infra/today/feishu_group_monitor.py" \
   "$site/infra/today/cron_cards.py" \
+  "$site/infra/today/recommendations.py" \
   "$site/infra/today/didi_ride_cards.py" \
   "$site/infra/today/coffee_order_cards.py" \
+  "$site/infra/today/life_cards.py" \
   "$site/infra/today/health_cards.py" \
   "$site/infra/today/usage_cards.py" \
   "$site/api/routers/mobile_ingest.py" \
   "$site/../octop_harness/agent.py" \
+  "$site/../octop_harness/teams/team_manager.py" \
   "$site/../octop_harness/middleware/compaction_memory.py" \
   "$site/api/routers/conversation_router.py" \
   "$site/infra/conversation/service.py" \

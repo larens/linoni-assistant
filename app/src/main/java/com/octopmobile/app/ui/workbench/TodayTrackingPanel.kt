@@ -40,6 +40,8 @@ private val TrackingJson = Json {
 
 private val TrackingDateFormatter = DateTimeFormatter.ofPattern("M/d")
 private val TrackingTimeFormatter = DateTimeFormatter.ofPattern("M/d HH:mm")
+private val MedicationTrackingSubject = "每日服药"
+private val MedicationClockRegex = Regex("""(\d{1,2}):(\d{2})$""")
 
 internal enum class TodayTrackingPhaseState {
     DONE,
@@ -58,7 +60,16 @@ internal fun TodayTrackingPhaseDto.resolvedState(
     nowMillis: Long,
     currentStage: String,
     trackingStatus: String,
+    subject: String? = null,
+    zoneId: ZoneId = ZoneId.systemDefault(),
 ): TodayTrackingPhaseState {
+    if (
+        state != "done" &&
+        subject == MedicationTrackingSubject &&
+        isOverdueMedicationPhase(nowMillis, zoneId)
+    ) {
+        return TodayTrackingPhaseState.ACTIVE
+    }
     when (state) {
         "done" -> return TodayTrackingPhaseState.DONE
         "active" -> return TodayTrackingPhaseState.ACTIVE
@@ -74,6 +85,25 @@ internal fun TodayTrackingPhaseDto.resolvedState(
         trackingStatus == "completed" -> TodayTrackingPhaseState.DONE
         else -> TodayTrackingPhaseState.UPCOMING
     }
+}
+
+internal fun TodayTrackingPhaseDto.displayLabel(index: Int, subject: String?): String {
+    if (subject != MedicationTrackingSubject) return label
+    val time = MedicationClockRegex.find(label)?.value ?: return label
+    return "第${index + 1}次 $time"
+}
+
+private fun TodayTrackingPhaseDto.isOverdueMedicationPhase(
+    nowMillis: Long,
+    zoneId: ZoneId,
+): Boolean {
+    val match = MedicationClockRegex.find(label) ?: return false
+    val hour = match.groupValues[1].toIntOrNull() ?: return false
+    val minute = match.groupValues[2].toIntOrNull() ?: return false
+    if (hour !in 0..23 || minute !in 0..59) return false
+    val today = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
+    val dueAt = today.atTime(hour, minute).atZone(zoneId).toInstant().toEpochMilli()
+    return nowMillis >= dueAt
 }
 
 internal fun TodayTrackingPhaseDto.dateRangeLabel(zoneId: ZoneId = ZoneId.systemDefault()): String {
@@ -127,8 +157,9 @@ internal fun TodayTrackingPanel(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    tracking.phases.take(6).forEach { phase ->
+                    tracking.phases.take(6).forEachIndexed { index, phase ->
                         TrackingPhaseCell(
+                            index = index,
                             phase = phase,
                             accent = phaseAccent,
                             nowMillis = nowMillis,
@@ -269,6 +300,7 @@ internal fun TodayTrackingPanel(
 
 @Composable
 private fun TrackingPhaseCell(
+    index: Int,
     phase: TodayTrackingPhaseDto,
     accent: Color,
     nowMillis: Long,
@@ -279,10 +311,17 @@ private fun TrackingPhaseCell(
         nowMillis = nowMillis,
         currentStage = tracking.stage,
         trackingStatus = tracking.status,
+        subject = tracking.subject,
+        zoneId = zoneId,
     )
     val active = state == TodayTrackingPhaseState.ACTIVE
     val label = when (state) {
-        TodayTrackingPhaseState.DONE -> stringResource(R.string.today_tracking_phase_done)
+        TodayTrackingPhaseState.DONE ->
+            if (tracking.subject == "每日服药" && !phase.note.isNullOrBlank()) {
+                phase.note
+            } else {
+                stringResource(R.string.today_tracking_phase_done)
+            }
         TodayTrackingPhaseState.ACTIVE -> stringResource(R.string.today_tracking_phase_active)
         TodayTrackingPhaseState.UPCOMING -> stringResource(R.string.today_tracking_phase_upcoming)
     }
@@ -297,7 +336,7 @@ private fun TrackingPhaseCell(
             .padding(horizontal = 9.dp, vertical = 8.dp),
     ) {
         Text(
-            text = phase.label,
+            text = phase.displayLabel(index, tracking.subject),
             style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             ),

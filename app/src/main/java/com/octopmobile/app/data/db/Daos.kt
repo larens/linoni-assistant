@@ -337,6 +337,22 @@ interface MessageDao {
 }
 
 @Dao
+interface HiddenMessageDao {
+
+    @Query("SELECT * FROM hidden_messages WHERE threadId = :threadId")
+    fun observeByThread(threadId: String): Flow<List<HiddenMessageEntity>>
+
+    @Upsert
+    suspend fun upsertAll(entities: List<HiddenMessageEntity>)
+
+    @Query("UPDATE hidden_messages SET threadId = :newId WHERE threadId = :oldId")
+    suspend fun moveThread(oldId: String, newId: String)
+
+    @Query("DELETE FROM hidden_messages")
+    suspend fun clear()
+}
+
+@Dao
 interface AttachmentDao {
 
     @Query("SELECT * FROM attachments WHERE threadId = :threadId")

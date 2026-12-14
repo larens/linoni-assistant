@@ -260,6 +260,31 @@ class MobileDataMigrationTest {
         }
     }
 
+    @Test
+    fun migrate13To14_createsHiddenMessages() {
+        helper.createDatabase(HIDDEN_NAME, 13).close()
+
+        helper.runMigrationsAndValidate(
+            HIDDEN_NAME,
+            14,
+            true,
+            OctopDatabase.MIGRATION_13_14,
+        ).apply {
+            execSQL(
+                "INSERT INTO hidden_messages (threadId, messageId, hiddenAt) " +
+                    "VALUES ('thread-1', 'message-1', 123)"
+            )
+            query(
+                "SELECT messageId, hiddenAt FROM hidden_messages WHERE threadId = 'thread-1'"
+            ).use {
+                check(it.moveToFirst())
+                check(it.getString(0) == "message-1")
+                check(it.getLong(1) == 123L)
+            }
+            close()
+        }
+    }
+
     private companion object {
         const val NAME = "mobile-data-migration-test"
         const val TODAY_NAME = "today-cards-migration-test"
@@ -271,5 +296,6 @@ class MobileDataMigrationTest {
         const val TRACKING_NAME = "today-tracking-migration-test"
         const val WORKER_ASSIGNEE_NAME = "worker-assignee-migration-test"
         const val FAILURES_NAME = "automation-failures-migration-test"
+        const val HIDDEN_NAME = "hidden-messages-migration-test"
     }
 }

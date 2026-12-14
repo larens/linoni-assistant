@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  FileProvider 能对外暴露的路径（拍照与会话产物预览共用，见 AndroidManifest 里的 provider）。
-  只开放 cacheDir 下两个临时子目录；文件由系统缓存清理机制自然回收，不需要额外权限。
+  FileProvider 能对外暴露的路径（拍照、会话产物预览与 Today 卡片分享共用，见 AndroidManifest 里的 provider）。
+  只开放 cacheDir 下这三个临时子目录；文件由系统缓存清理机制自然回收，不需要额外权限。
 -->
 <paths>
     <cache-path
@@ -10,4 +10,7 @@
     <cache-path
         name="artifact_previews"
         path="artifact_previews/" />
+    <cache-path
+        name="today_shares"
+        path="today_shares/" />
 </paths>

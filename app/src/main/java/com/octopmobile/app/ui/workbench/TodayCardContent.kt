@@ -58,6 +58,35 @@ internal fun groupTodayCards(
         .filter { card ->
             card.kind == "health" && card.localDate(zoneId).isBefore(today)
         }
+    val todayDailyKinds = visibleCards
+        .filter { card ->
+            card.kind in DailyLifeKinds && card.localDate(zoneId) == today
+        }
+        .mapTo(mutableSetOf(), TodayCardEntity::kind)
+    val allPreviousDaily = visibleCards
+        .filter { card ->
+            card.kind in DailyLifeKinds && card.localDate(zoneId).isBefore(today)
+        }
+    val previousDaily = allPreviousDaily
+        .filter { card ->
+            card.kind !in todayDailyKinds
+        }
+        .groupBy(TodayCardEntity::kind)
+        .values
+        .mapNotNull { cards ->
+            cards.maxWithOrNull(
+                compareBy(TodayCardEntity::occurredAt)
+                    .thenBy(TodayCardEntity::updatedAt),
+            )
+        }
+    val weeklyReviews = visibleCards.filter { card -> card.kind == DietReviewKind }
+    val latestWeeklyReview = weeklyReviews.maxWithOrNull(
+        compareBy<TodayCardEntity>(TodayCardEntity::occurredAt)
+            .thenBy(TodayCardEntity::updatedAt),
+    )
+    val staleWeeklyReviews = weeklyReviews.filter { card ->
+        card.id != latestWeeklyReview?.id
+    }
     val todayHealth = visibleCards
         .filter { card ->
             card.kind == "health" && card.localDate(zoneId) == today
@@ -76,13 +105,18 @@ internal fun groupTodayCards(
         .filter { it.healthWindow() in TimeSensitiveHealthWindows }
         .groupBy { requireNotNull(it.healthWindow()) }
         .mapValues { (_, cards) -> cards.latestHealthCard() }
-    val history = previousHealth
+    val history = (previousHealth + previousDaily + staleWeeklyReviews)
+        .distinctBy(TodayCardEntity::id)
         .filter { card ->
-            val window = card.healthWindow()
-            when {
-                window == null || window !in TimeSensitiveHealthWindows -> true
-                latestTodayHealthByWindow.containsKey(window) -> false
-                else -> latestPreviousHealthByWindow[window]?.id == card.id
+            if (card.kind in DailyLifeKinds) {
+                true
+            } else {
+                val window = card.healthWindow()
+                when {
+                    window == null || window !in TimeSensitiveHealthWindows -> true
+                    latestTodayHealthByWindow.containsKey(window) -> false
+                    else -> latestPreviousHealthByWindow[window]?.id == card.id
+                }
             }
         }
         .sortedWith(
@@ -94,6 +128,8 @@ internal fun groupTodayCards(
         outsideWindow.toSet() +
         previousDays.toSet() +
         previousHealth.toSet() +
+        allPreviousDaily.toSet() +
+        staleWeeklyReviews.toSet() +
         staleTodayHealth.toSet()
     val current = visibleCards
         .filterNot { it in excluded }
@@ -111,6 +147,8 @@ internal fun groupTodayCards(
 }
 
 private val TimeSensitiveHealthWindows = setOf("morning", "evening")
+private val DailyLifeKinds = setOf("diet", "medication")
+internal const val DietReviewKind = "diet_review"
 
 /** Relative "更新时间" shown next to the card category, e.g. 15 分钟前 / 昨天. */
 internal sealed interface TodayUpdatedAgo {
@@ -525,6 +563,71 @@ internal data class TodayCoffeeDetails(
     val orderId: String?,
 )
 
+internal enum class TodayDietStatus {
+    ON_TRACK,
+    NEEDS_MORE,
+    OFF_TRACK,
+}
+
+internal enum class TodayDietIssue {
+    LOW_PROTEIN,
+    LOW_CALORIES,
+}
+
+internal data class TodayDietMeal(
+    val label: String,
+    val kcal: Double?,
+    val proteinG: Double?,
+    val carbsG: Double?,
+    val fatG: Double?,
+)
+
+internal data class TodayDietWeight(
+    val firstKg: Double?,
+    val latestKg: Double?,
+    val measuredOn: String?,
+    val weeklyChangeKg: Double?,
+    val targetWeeklyKg: Double?,
+    val note: String,
+)
+
+internal data class TodayDietDetails(
+    val heading: String,
+    val day: String?,
+    val loggedMeals: Int,
+    val meals: List<TodayDietMeal>,
+    val missingMeals: List<String>,
+    val kcal: Double?,
+    val proteinG: Double?,
+    val carbsG: Double?,
+    val fatG: Double?,
+    val recentSummary: String?,
+    val weight: TodayDietWeight?,
+    val advice: List<String>,
+    val disclaimer: String?,
+    val status: TodayDietStatus,
+    val issues: List<TodayDietIssue>,
+)
+
+internal data class TodayDietReviewDetails(
+    val range: String?,
+    val completeDays: Int?,
+    val totalDays: Int,
+    val averageKcal: Double?,
+    val averageProteinG: Double?,
+    val proteinPerKg: Double?,
+    val belowTargetDays: Int?,
+    val inTargetDays: Int?,
+    val aboveTargetDays: Int?,
+    val proteinMetDays: Int?,
+    val proteinLowDays: Int?,
+    val mealSummary: String?,
+    val weightNote: String?,
+    val findings: List<String>,
+    val suggestions: List<String>,
+    val disclaimer: String?,
+)
+
 internal enum class TodayQuickReplyKind {
     RECONCILIATION,
     GENERIC,
@@ -810,6 +913,306 @@ internal fun parseTodayCoffee(card: TodayCardEntity): TodayCoffeeDetails? {
         orderId = summaryField(order, "订单号", "订单 ID", "订单ID"),
     )
 }
+
+private data class DietSection(
+    val heading: String,
+    val inline: String,
+    val body: String,
+) {
+    fun text(): String = listOf(inline, body)
+        .filter(String::isNotBlank)
+        .joinToString("\n")
+}
+
+private val DietSectionPattern = Regex("""(?m)^【([^】]+)】(.*)$""")
+private val DietDayPattern = Regex("""(\d{4}-\d{2}-\d{2})""")
+private val DietLoggedMealsPattern = Regex("""已登记\s*(\d+)\s*/\s*3""")
+private val DietMealLinePattern = Regex("""^(早餐|午餐|晚餐|加餐)\s*约\s*(.+)$""")
+private val DietMissingPattern = Regex("""^(.+?)未登记""")
+private val DietKcalPattern = Regex("""([\d.]+)\s*kcal""", RegexOption.IGNORE_CASE)
+private val DietProteinPattern = Regex("""蛋白\s*([\d.]+)\s*g""", RegexOption.IGNORE_CASE)
+private val DietCarbsPattern = Regex("""碳水\s*([\d.]+)\s*g""", RegexOption.IGNORE_CASE)
+private val DietFatPattern = Regex("""脂肪\s*([\d.]+)\s*g""", RegexOption.IGNORE_CASE)
+private val DietWeightArrowPattern = Regex("""([\d.]+)\s*kg\s*→\s*([\d.]+)\s*kg""")
+private val DietLatestWeightPattern = Regex("""最近\s*([\d.]+)\s*kg""")
+private val DietWeeklyChangePattern = Regex("""约\s*([+-]?[\d.]+)\s*kg/周""")
+private val DietTargetWeeklyPattern = Regex("""目标约\s*([+-]?[\d.]+)\s*kg/周""")
+private val DietMeasuredOnPattern = Regex("""[（(]\s*(\d{4}-\d{2}-\d{2})""")
+private val DietAdviceNumberPattern = Regex("""^\d+[.、]\s*""")
+private val DietMainMeals = listOf("早餐", "午餐", "晚餐")
+
+internal fun parseTodayDiet(card: TodayCardEntity): TodayDietDetails? {
+    if (card.kind != "diet") return null
+    val sections = parseDietSections(card.summary)
+    val header = sections.firstOrNull {
+        it.heading == "今日饮食" || it.heading == "最近饮食"
+    } ?: return null
+    val headerText = header.text()
+    val lines = header.body.lineSequence()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .toList()
+    val meals = lines.mapNotNull(::parseDietMeal)
+    val missingLine = lines.firstOrNull { it.contains("未登记") }
+    val totalLine = lines.firstOrNull { it.startsWith("全天约") }
+    val loggedMeals = DietLoggedMealsPattern.find(headerText)
+        ?.groupValues
+        ?.get(1)
+        ?.toIntOrNull()
+        ?.coerceIn(0, DietMainMeals.size)
+        ?: meals.count { it.label in DietMainMeals }
+    val missingMeals = missingLine
+        ?.let { DietMissingPattern.find(it)?.groupValues?.get(1) }
+        ?.split('、', ',', '，')
+        ?.map(String::trim)
+        ?.filter { it in DietMainMeals }
+        ?.distinct()
+        .orEmpty()
+        .ifEmpty {
+            if (loggedMeals < DietMainMeals.size) {
+                DietMainMeals.filter { label -> meals.none { it.label == label } }
+            } else {
+                emptyList()
+            }
+        }
+    val summedKcal = meals.sumMetric { it.kcal }
+    val summedProtein = meals.sumMetric { it.proteinG }
+    val summedCarbs = meals.sumMetric { it.carbsG }
+    val summedFat = meals.sumMetric { it.fatG }
+    val kcal = totalLine?.let(::dietKcal) ?: missingLine?.let(::dietKcal) ?: summedKcal
+    val proteinG = totalLine?.let(::dietProtein) ?: summedProtein
+    val carbsG = totalLine?.let(::dietCarbs) ?: summedCarbs
+    val fatG = totalLine?.let(::dietFat) ?: summedFat
+
+    val recentSummary = sections.firstOrNull { it.heading == "近 7 天" }
+        ?.text()
+        ?.replace('\n', ' ')
+        ?.trim()
+        ?.takeIf(String::isNotBlank)
+    val weightText = sections.firstOrNull { it.heading == "体重与目标" }
+        ?.text()
+        ?.trim()
+        ?.takeIf(String::isNotBlank)
+    val weight = weightText?.let { text ->
+        val arrow = DietWeightArrowPattern.find(text)
+        val latest = DietLatestWeightPattern.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+        TodayDietWeight(
+            firstKg = arrow?.groupValues?.get(1)?.toDoubleOrNull(),
+            latestKg = arrow?.groupValues?.get(2)?.toDoubleOrNull() ?: latest,
+            measuredOn = DietMeasuredOnPattern.find(text)?.groupValues?.get(1),
+            weeklyChangeKg = DietWeeklyChangePattern.find(text)
+                ?.groupValues
+                ?.get(1)
+                ?.toDoubleOrNull(),
+            targetWeeklyKg = DietTargetWeeklyPattern.find(text)
+                ?.groupValues
+                ?.get(1)
+                ?.toDoubleOrNull(),
+            note = text.replace('\n', ' ').trim(),
+        )
+    }
+    val adviceLines = sections.firstOrNull { it.heading == "改善建议" }
+        ?.text()
+        .orEmpty()
+        .lineSequence()
+        .map { line ->
+            line.trim()
+                .removePrefix("- ")
+                .removePrefix("• ")
+                .replaceFirst(DietAdviceNumberPattern, "")
+                .trim()
+        }
+        .filter(String::isNotBlank)
+        .toList()
+    val disclaimer = adviceLines
+        .firstOrNull { it.startsWith("以上按") || it.contains("不替代医生") }
+    val advice = adviceLines.filterNot { it == disclaimer }
+    val issues = buildList {
+        if (loggedMeals >= DietMainMeals.size) {
+            if (proteinG != null && proteinG < 25.0) add(TodayDietIssue.LOW_PROTEIN)
+            if (kcal != null && kcal < 1200.0) add(TodayDietIssue.LOW_CALORIES)
+        }
+    }
+    val status = when {
+        loggedMeals < DietMainMeals.size -> TodayDietStatus.NEEDS_MORE
+        kcal == null || proteinG == null -> TodayDietStatus.NEEDS_MORE
+        issues.isNotEmpty() -> TodayDietStatus.OFF_TRACK
+        else -> TodayDietStatus.ON_TRACK
+    }
+    return TodayDietDetails(
+        heading = header.heading,
+        day = DietDayPattern.find(headerText)?.groupValues?.get(1),
+        loggedMeals = loggedMeals,
+        meals = meals,
+        missingMeals = missingMeals,
+        kcal = kcal,
+        proteinG = proteinG,
+        carbsG = carbsG,
+        fatG = fatG,
+        recentSummary = recentSummary,
+        weight = weight,
+        advice = advice,
+        disclaimer = disclaimer,
+        status = status,
+        issues = issues,
+    )
+}
+
+private val DietReviewRangePattern = Regex(
+    """(\d{4}-\d{2}-\d{2})\s*[—–-]\s*(\d{4}-\d{2}-\d{2})""",
+)
+private val DietReviewCompletePattern = Regex("""完整记录\s*(\d+)\s*/\s*(\d+)\s*天""")
+private val DietReviewAverageKcalPattern = Regex("""日均约\s*([\d.]+)\s*kcal""")
+private val DietReviewAverageProteinPattern = Regex("""蛋白\s*([\d.]+)\s*g""")
+private val DietReviewProteinPerKgPattern = Regex("""约\s*([\d.]+)\s*g/kg""")
+private val DietReviewBelowPattern = Regex("""(\d+)\s*天低于\s*1500""")
+private val DietReviewInTargetPattern = Regex("""(\d+)\s*天在\s*1500[–-]1650""")
+private val DietReviewAbovePattern = Regex("""(\d+)\s*天高于\s*1650""")
+private val DietReviewProteinMetPattern = Regex("""(\d+)\s*天达到\s*60\s*g""")
+private val DietReviewProteinLowPattern = Regex("""(\d+)\s*天不足""")
+private val DietReviewNumberPattern = Regex("""^\d+[.、]\s*""")
+
+internal fun parseTodayDietReview(card: TodayCardEntity): TodayDietReviewDetails? {
+    if (card.kind != DietReviewKind) return null
+    val sections = parseTodayCardSummary(card.summary)
+    val weekly = sections.firstOrNull { it.heading == "本周饮食" } ?: return null
+    val header = weekly.body
+    val rangeMatch = DietReviewRangePattern.find(header)
+    val completeMatch = DietReviewCompletePattern.find(header)
+    val kcalText = header.lineSequence()
+        .map(String::trim)
+        .firstOrNull { it.startsWith("日均约") }
+        .orEmpty()
+    val heatText = header.lineSequence()
+        .map(String::trim)
+        .firstOrNull { it.startsWith("热量：") }
+        .orEmpty()
+    val proteinText = header.lineSequence()
+        .map(String::trim)
+        .firstOrNull { it.startsWith("蛋白：") }
+        .orEmpty()
+    val mealSummary = header.lineSequence()
+        .map(String::trim)
+        .firstOrNull { it.startsWith("三餐：") }
+        ?.substringAfter("三餐：")
+        ?.takeIf(String::isNotBlank)
+    val weightNote = header.lineSequence()
+        .map(String::trim)
+        .firstOrNull { it.startsWith("体重：") }
+        ?.substringAfter("体重：")
+        ?.takeIf(String::isNotBlank)
+    val findings = sections.firstOrNull { it.heading == "主要发现" }
+        ?.body
+        .orEmpty()
+        .lineSequence()
+        .map { line ->
+            line.trim()
+                .removePrefix("- ")
+                .removePrefix("• ")
+                .trim()
+        }
+        .filter(String::isNotBlank)
+        .toList()
+    val suggestionLines = sections.firstOrNull { it.heading == "下周建议" }
+        ?.body
+        .orEmpty()
+        .lineSequence()
+        .map { line ->
+            line.trim()
+                .replaceFirst(DietReviewNumberPattern, "")
+                .removePrefix("- ")
+                .removePrefix("• ")
+                .trim()
+        }
+        .filter(String::isNotBlank)
+        .toList()
+    val disclaimer = suggestionLines.firstOrNull {
+        it.startsWith("以上按") || it.contains("不替代医生")
+    }
+    return TodayDietReviewDetails(
+        range = rangeMatch?.let { "${it.groupValues[1]} — ${it.groupValues[2]}" },
+        completeDays = completeMatch?.groupValues?.get(1)?.toIntOrNull(),
+        totalDays = completeMatch?.groupValues?.get(2)?.toIntOrNull() ?: 7,
+        averageKcal = DietReviewAverageKcalPattern.find(kcalText)
+            ?.groupValues
+            ?.get(1)
+            ?.toDoubleOrNull(),
+        averageProteinG = DietReviewAverageProteinPattern.find(kcalText)
+            ?.groupValues
+            ?.get(1)
+            ?.toDoubleOrNull(),
+        proteinPerKg = DietReviewProteinPerKgPattern.find(kcalText)
+            ?.groupValues
+            ?.get(1)
+            ?.toDoubleOrNull(),
+        belowTargetDays = DietReviewBelowPattern.find(heatText)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull(),
+        inTargetDays = DietReviewInTargetPattern.find(heatText)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull(),
+        aboveTargetDays = DietReviewAbovePattern.find(heatText)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull(),
+        proteinMetDays = DietReviewProteinMetPattern.find(proteinText)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull(),
+        proteinLowDays = DietReviewProteinLowPattern.find(proteinText)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull(),
+        mealSummary = mealSummary,
+        weightNote = weightNote,
+        findings = findings,
+        suggestions = suggestionLines.filterNot { it == disclaimer },
+        disclaimer = disclaimer,
+    )
+}
+
+private fun parseDietSections(summary: String): List<DietSection> {
+    val matches = DietSectionPattern.findAll(summary).toList()
+    return matches.mapIndexed { index, match ->
+        val bodyStart = match.range.last + 1
+        val bodyEnd = matches.getOrNull(index + 1)?.range?.first ?: summary.length
+        DietSection(
+            heading = match.groupValues[1].trim(),
+            inline = match.groupValues[2].trim(),
+            body = summary.substring(bodyStart, bodyEnd).trim(),
+        )
+    }
+}
+
+private fun parseDietMeal(line: String): TodayDietMeal? {
+    val match = DietMealLinePattern.find(line) ?: return null
+    val metrics = match.groupValues[2]
+    return TodayDietMeal(
+        label = match.groupValues[1],
+        kcal = dietKcal(metrics),
+        proteinG = dietProtein(metrics),
+        carbsG = dietCarbs(metrics),
+        fatG = dietFat(metrics),
+    )
+}
+
+private fun dietKcal(text: String): Double? =
+    DietKcalPattern.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+
+private fun dietProtein(text: String): Double? =
+    DietProteinPattern.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+
+private fun dietCarbs(text: String): Double? =
+    DietCarbsPattern.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+
+private fun dietFat(text: String): Double? =
+    DietFatPattern.find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+
+private fun Iterable<TodayDietMeal>.sumMetric(
+    selector: (TodayDietMeal) -> Double?,
+): Double? = mapNotNull(selector).takeIf { it.isNotEmpty() }?.sum()
 
 private fun summaryField(body: String, vararg labels: String): String? {
     if (body.isBlank()) return null

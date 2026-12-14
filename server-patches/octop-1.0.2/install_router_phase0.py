@@ -938,6 +938,8 @@ def patch_usage_record_source(source: str) -> str:
 
 
 def patch_proactive_scheduler_source(source: str) -> str:
+    if "config=cfg" in source:
+        return source
     old = "                await self._care_service.run(agent_id, target_session.session_key)\n"
     new = (
         "                await self._care_service.run(\n"

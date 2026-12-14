@@ -6,7 +6,7 @@
 One timeline for goal → plan → approval → background execution → result.
 
 [![GitHub stars](https://img.shields.io/github/stars/larens/linoni-assistant?style=social)](https://github.com/larens/linoni-assistant/stargazers)
-[![version](https://img.shields.io/badge/version-3.1.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
+[![version](https://img.shields.io/badge/version-3.1.1-2563eb)](https://github.com/larens/linoni-assistant/releases)
 [![platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84)](#quick-start)
 [![license](https://img.shields.io/badge/license-MIT-111827)](LICENSE)
 
@@ -22,6 +22,7 @@ Linoni is not another chat client. The Android client and interaction model are 
 
 - **Executes, not just chats**: Complex goals first become read-only plans with budgets and dependencies; writes produce task-level approval cards, and approval binds an action hash and a one-time receipt, so a dropped connection or retry cannot execute an approved task twice. Native Compose UI, not a WebView wrapper.
 - **One entry, four surfaces**: Conversations, Today, Tasks, and Memory share one server-side state. Workers and Threads stay in the background; users face a single timeline.
+- **Speaks up when it matters**: Life episodes, milestones, tracked news, and diary growth can become a concrete message at the right time; frequency, active hours, and sources are configurable on the phone.
 - **Your data on your server**: No telemetry. Conversation truth and long-term memory live on the server, and third-party account credentials never enter the Android client.
 
 **Good fit**: Android users and developers who are willing to self-host and want an agent that actually handles calendar, tasks, health, and diaries.
@@ -48,11 +49,12 @@ Linoni is not another chat client. The Android client and interaction model are 
 | **Role cards and experts** | Bind each role to one expert agent behind a read-only MCP allowlist; review role cards and switch experts from the phone |
 | **Calendar and Today** | Collapse calendar events, tasks, health, and followed updates into an attention inbox for what matters now |
 | **Memory and daily diaries** | Review the server-maintained profile, the last seven days of diaries, and lessons distilled from conversations |
+| **Proactive companion** | Send proactive messages based on life episodes, milestones, tracked news, and diary growth, with low/standard/high frequency, active hours, and source controls |
 | **Content and usage** | Review cross-conversation artifacts, server-side token usage, and knowledge-base documents from Settings; break usage down by time range, expert, and model |
 | **Connected apps** | Authorize calendar, usage, contacts, files, location, notifications, SMS, and alarms per source; iOS/Mac follow in phases |
 | **System integration** | Share target, App Shortcuts, deep links, and long-running foreground notifications |
 
-Current mobile version **v3.1.0**: message actions, assistant work status, Today life cards, plus token usage and knowledge-base entries in Settings.
+Current mobile version **v3.1.1**: adds proactive-companion settings for message frequency, active hours, and sources. The server decides whether to speak based on life episodes, milestones, tracked news, and diary growth.
 
 ## Architecture
 
@@ -184,6 +186,26 @@ When the main conversation exceeds its context window, the compaction summary is
 
 The local data layer also supports four structured memory types: people, projects, preferences, and commitments, with source conversations retained for traceability. Server memory and local memory serve different layers, and inferred content is not presented as something the user has explicitly confirmed.
 
+## Proactive companion: speak at the right time, not on a timer alone
+
+Proactive messages are not random “you there?” pings. The server gathers four kinds of signals before deciding whether this round is worth interrupting you:
+
+- **Life care**: Find a concrete recent episode that deserves follow-up, rather than sending a generic greeting.
+- **Milestones**: Read `notes/纪念日数据库.json` from the workspace, including solar and lunar mappings and lead days. Birthdays, anniversaries, and achievement days surface at the right time.
+- **Tracked news**: Use only interest-monitor results discovered after the baseline, with the original link preserved. The first run establishes a baseline and is never treated as fresh news.
+- **Diary growth**: Pull `growth / open loops` from the daily diary and continue what was left unfinished instead of recapping the whole entry.
+
+The server ranks candidates by priority, applies per-source cooldowns, deduplicates what it has already sent, and asks the model only for the final wording. Sent sources are recorded in `proactive_push_log`, so the same item does not keep coming back.
+
+On the phone, `Settings → Proactive messages` controls the rhythm:
+
+- Enable or disable proactive messages.
+- Low, standard, or high frequency, plus active-hour start and end.
+- Toggles for life care, milestones, tracked news, and diary growth.
+- Milestone lead days; saved changes take effect immediately.
+
+The loop shares server state with Today, tasks, and memory. It is not a separate notification silo; it continues the conversations, diaries, and followed topics that have already happened.
+
 ## Health at a glance
 
 Health data is server-first. Xiaomi Fitness data syncs into the Linoni server, is written to `mobile_events`, and is projected into Today cards. Android only uses its own Linoni login and never receives Xiaomi account cookies, `passToken`, `serviceToken`, or `ssecurity`.
@@ -202,7 +224,7 @@ Linoni is an **Android client + self-hosted server**. The APK cannot work on its
 
 Before installing, confirm three things: Android 8.0+; an HTTPS-reachable Linoni server; and that you are signing in to your own instance, not a hosted service.
 
-1. Download the latest `Linoni.apk` from [Releases](https://github.com/larens/linoni-assistant/releases) (currently v3.1.0).
+1. Download the latest `Linoni.apk` from [Releases](https://github.com/larens/linoni-assistant/releases) (currently v3.1.1).
 2. Install it. You may need to allow installation from unknown sources.
 3. Enter your Linoni server address, for example `https://linoni.example.com`, then connect and sign in.
    - `https://` is added automatically and a trailing `/` is removed.

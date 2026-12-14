@@ -32,6 +32,8 @@ import com.octopmobile.app.data.remote.dto.KnowledgePreviewDto
 import com.octopmobile.app.data.remote.dto.MobileIngestBatchBody
 import com.octopmobile.app.data.remote.dto.MobileIngestBatchResponse
 import com.octopmobile.app.data.remote.dto.PlanAssignmentBody
+import com.octopmobile.app.data.remote.dto.ProactiveCareDto
+import com.octopmobile.app.data.remote.dto.ProactiveCareUpdateBody
 import com.octopmobile.app.data.remote.dto.VerifyPlanItemBody
 import com.octopmobile.app.data.remote.dto.MainConversationDto
 import com.octopmobile.app.data.remote.dto.RenameThreadBody
@@ -44,6 +46,7 @@ import com.octopmobile.app.data.remote.dto.TodayCardDto
 import com.octopmobile.app.data.remote.dto.TodayCardActionBody
 import com.octopmobile.app.data.remote.dto.TodayCardPatchBody
 import com.octopmobile.app.data.remote.dto.TodayCardFeedbackBody
+import com.octopmobile.app.data.remote.dto.TodayMedicationConfirmBody
 import com.octopmobile.app.data.remote.dto.TodayCoverageDto
 import com.octopmobile.app.data.remote.dto.TodayGoalCreateBody
 import com.octopmobile.app.data.remote.dto.TodayGoalDto
@@ -958,6 +961,23 @@ class OctopApi(
         deserializer = TodayCardDto.serializer(),
     )
 
+    suspend fun confirmTodayMedication(
+        agentId: String,
+        cardId: String,
+        body: TodayMedicationConfirmBody,
+    ): ApiResult<TodayCardDto> = execute(
+        request = Request.Builder()
+            .url(url(API, AGENTS, agentId, TODAY, CARDS, cardId, "medication", "confirm"))
+            .post(
+                json.encodeToString(
+                    TodayMedicationConfirmBody.serializer(),
+                    body,
+                ).toRequestBody(JSON_MEDIA_TYPE),
+            )
+            .build(),
+        deserializer = TodayCardDto.serializer(),
+    )
+
     suspend fun patchTodayCardAction(
         agentId: String,
         cardId: String,
@@ -1034,6 +1054,24 @@ class OctopApi(
 
     suspend fun deleteInterestMonitor(agentId: String, monitorId: String): ApiResult<Unit> = executeUnit(
         Request.Builder().url(url(API, AGENTS, agentId, INTEREST_MONITORS, monitorId)).delete().build(),
+    )
+
+    suspend fun proactiveCare(agentId: String): ApiResult<ProactiveCareDto> = execute(
+        request = Request.Builder()
+            .url(url(API, AGENTS, agentId, PROACTIVE_CARE))
+            .build(),
+        deserializer = ProactiveCareDto.serializer(),
+    )
+
+    suspend fun updateProactiveCare(
+        agentId: String,
+        body: ProactiveCareUpdateBody,
+    ): ApiResult<ProactiveCareDto> = execute(
+        request = Request.Builder()
+            .url(url(API, AGENTS, agentId, PROACTIVE_CARE))
+            .put(json.encodeToString(ProactiveCareUpdateBody.serializer(), body).toRequestBody(JSON_MEDIA_TYPE))
+            .build(),
+        deserializer = ProactiveCareDto.serializer(),
     )
 
     /**
@@ -1279,6 +1317,7 @@ class OctopApi(
         private const val TODAY = "today"
         private const val CARDS = "cards"
         private const val INTEREST_MONITORS = "interest-monitors"
+        private const val PROACTIVE_CARE = "proactive-care"
         private const val RUN = "run"
         private const val CHAT = "chat"
         private const val HITL = "hitl"

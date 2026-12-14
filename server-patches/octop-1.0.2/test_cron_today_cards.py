@@ -39,6 +39,16 @@ def _load_module():
         TodayEvidenceInput=Evidence,
     )
 
+    recommendation_path = Path(__file__).with_name("today_recommendations.py")
+    recommendation_spec = importlib.util.spec_from_file_location(
+        "octop.infra.today.recommendations",
+        recommendation_path,
+    )
+    assert recommendation_spec is not None and recommendation_spec.loader is not None
+    recommendations = importlib.util.module_from_spec(recommendation_spec)
+    recommendation_spec.loader.exec_module(recommendations)
+    sys.modules["octop.infra.today.recommendations"] = recommendations
+
     path = Path(__file__).with_name("cron_today_cards.py")
     spec = importlib.util.spec_from_file_location("cron_today_cards", path)
     assert spec is not None and spec.loader is not None
@@ -425,6 +435,116 @@ class WeatherSummaryTest(unittest.TestCase):
     def test_weather_does_not_dismiss_automatic_news_cards(self) -> None:
         self.assertNotIn("weather", cron_today_cards._AUTO_KIND_BY_TASK_KIND)
         self.assertEqual({"news": "news", "inbox": "mail"}, cron_today_cards._AUTO_KIND_BY_TASK_KIND)
+
+    def test_unusable_news_run_keeps_automatic_news_card(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE today_cards ("
+            "card_id TEXT PRIMARY KEY, agent_id TEXT, user_id INTEGER, "
+            "dedupe_key TEXT, lifecycle TEXT, snoozed_until INTEGER, updated_at INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO today_cards VALUES "
+            "('auto-news', 'agent-1', 1, 'auto:news:2026-12-02', 'unread', NULL, 1)"
+        )
+
+        cron_today_cards._dismiss_automatic_kind(
+            _ConnectionDb(conn),
+            agent_id="agent-1",
+            user_id=1,
+            task_kind="news",
+            summary="GitHub 周榜数据已到手并存档：12-01 期正文尚未产出",
+            now=1000,
+        )
+
+        lifecycle = conn.execute(
+            "SELECT lifecycle FROM today_cards WHERE card_id = 'auto-news'"
+        ).fetchone()["lifecycle"]
+        self.assertEqual("unread", lifecycle)
+
+    def test_usable_news_run_dismisses_automatic_news_card(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE today_cards ("
+            "card_id TEXT PRIMARY KEY, agent_id TEXT, user_id INTEGER, "
+            "dedupe_key TEXT, lifecycle TEXT, snoozed_until INTEGER, updated_at INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO today_cards VALUES "
+            "('auto-news', 'agent-1', 1, 'auto:news:2026-12-02', 'unread', NULL, 1)"
+        )
+
+        cron_today_cards._dismiss_automatic_kind(
+            _ConnectionDb(conn),
+            agent_id="agent-1",
+            user_id=1,
+            task_kind="news",
+            summary="今日值得关注：Qoder QBot 发布，ScaleOps 完成 1.3 亿美元融资。",
+            now=1000,
+        )
+
+        lifecycle = conn.execute(
+            "SELECT lifecycle FROM today_cards WHERE card_id = 'auto-news'"
+        ).fetchone()["lifecycle"]
+        self.assertEqual("dismissed", lifecycle)
+
+    def test_stale_news_run_keeps_automatic_news_card(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE today_cards ("
+            "card_id TEXT PRIMARY KEY, agent_id TEXT, user_id INTEGER, "
+            "dedupe_key TEXT, lifecycle TEXT, snoozed_until INTEGER, updated_at INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO today_cards VALUES "
+            "('auto-news', 'agent-1', 1, 'auto:news:2026-12-02', 'unread', NULL, 1)"
+        )
+
+        cron_today_cards._dismiss_automatic_kind(
+            _ConnectionDb(conn),
+            agent_id="agent-1",
+            user_id=1,
+            task_kind="news",
+            summary="上周回顾：五条值得关注的行业动态。",
+            occurred_at=1000 - 5 * 24 * 60 * 60,
+            now=1000,
+        )
+
+        lifecycle = conn.execute(
+            "SELECT lifecycle FROM today_cards WHERE card_id = 'auto-news'"
+        ).fetchone()["lifecycle"]
+        self.assertEqual("unread", lifecycle)
+
+    def test_news_run_without_article_links_keeps_automatic_news_card(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE today_cards ("
+            "card_id TEXT PRIMARY KEY, agent_id TEXT, user_id INTEGER, "
+            "dedupe_key TEXT, lifecycle TEXT, snoozed_until INTEGER, updated_at INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO today_cards VALUES "
+            "('auto-news', 'agent-1', 1, 'auto:news:2026-12-02', 'unread', NULL, 1)"
+        )
+
+        cron_today_cards._dismiss_automatic_kind(
+            _ConnectionDb(conn),
+            agent_id="agent-1",
+            user_id=1,
+            task_kind="news",
+            summary="今天汇报进度：GitHub 快照已拉取，正文仍在补。",
+            has_news_evidence=False,
+            now=1000,
+        )
+
+        lifecycle = conn.execute(
+            "SELECT lifecycle FROM today_cards WHERE card_id = 'auto-news'"
+        ).fetchone()["lifecycle"]
+        self.assertEqual("unread", lifecycle)
 
     def test_weather_summary_removes_process_text_and_keeps_both_cities(self) -> None:
         text = """
@@ -1401,6 +1521,65 @@ class IndustrySignalSummaryTest(unittest.TestCase):
 
         self.assertEqual(["本期真实文章标题"], [item.title for item in evidence])
         self.assertEqual(["https://example.com/new"], [item.url for item in evidence])
+
+
+class SyncCompletedCronCardsTest(unittest.TestCase):
+    def test_sync_uses_only_latest_thread_of_a_reused_session(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE cron_jobs ("
+            "cron_id TEXT, name TEXT, prompt TEXT, last_run_at INTEGER, "
+            "last_status TEXT, enabled INTEGER, agent_id TEXT, "
+            "user_id INTEGER, session_key TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO cron_jobs VALUES "
+            "('cron-1', '每日新闻', '', 200, 'ok', 1, 'agent-1', 1, 'session-1')"
+        )
+        conn.execute(
+            "CREATE TABLE threads ("
+            "thread_id TEXT, agent_id TEXT, user_id INTEGER, "
+            "session_key TEXT, created_at INTEGER)"
+        )
+        conn.executemany(
+            "INSERT INTO threads VALUES (?, 'agent-1', 1, 'session-1', ?)",
+            [("old-thread", 100), ("new-thread", 200)],
+        )
+        conn.execute(
+            "CREATE TABLE thread_messages ("
+            "thread_id TEXT, seq INTEGER, role TEXT, "
+            "message_json TEXT, created_at INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO thread_messages VALUES (?, 1, 'ai', ?, 200)",
+            ("new-thread", _message_text("今天的新闻正文")),
+        )
+        conn.execute(
+            "CREATE TABLE today_cards ("
+            "card_id TEXT PRIMARY KEY, agent_id TEXT, user_id INTEGER, "
+            "dedupe_key TEXT, kind TEXT, title TEXT, summary TEXT, "
+            "lifecycle TEXT, snoozed_until INTEGER, updated_at INTEGER)"
+        )
+        published: list[str] = []
+
+        def fake_publish(db, **kwargs):
+            published.append(str(kwargs["thread_id"]))
+            return {"changed": True, "card_id": "card-1"}
+
+        with mock.patch.object(
+            cron_today_cards,
+            "publish_cron_task_card",
+            side_effect=fake_publish,
+        ):
+            changed = cron_today_cards.sync_completed_cron_today_cards(
+                _ConnectionDb(conn),
+                agent_id="agent-1",
+                user_id=1,
+            )
+
+        self.assertEqual(["new-thread"], published)
+        self.assertEqual(["card-1"], changed)
 
 
 def _message_text(content: str) -> str:

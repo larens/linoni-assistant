@@ -25,8 +25,14 @@ from install_butler_dispatch import (
     METHOD_ANCHOR,
     MODE_ANCHOR,
     MODE_CLEAR_OLD,
+    MODE_CLEAR_WORKER,
+    PEER_MCP_CALL,
+    PEER_MCP_METHOD,
+    PEER_RUNTIME_ANCHOR,
+    PEER_SESSION_ANCHOR,
     patch_manager_source,
     patch_processor_source,
+    patch_team_manager_source,
 )
 from router_phase0_shadow import _maybe_propose_auto_plan
 
@@ -91,6 +97,9 @@ class ButlerPolicyTest(unittest.TestCase):
         prompt = butler_system_prompt("你叫小八。")
 
         self.assertIn("butler", prompt)
+        self.assertIn("Never bundle", prompt)
+        self.assertIn("health-data query", prompt)
+        self.assertIn("status=timeout", prompt)
         self.assertTrue(prompt.endswith("你叫小八。"))
         self.assertIn("butler", butler_system_prompt(None))
 
@@ -143,6 +152,17 @@ class ButlerProcessorPatchTest(unittest.TestCase):
         self.assertIn('if mode in ("ask", "plan") or butler_turn:', patched)
         self.assertEqual(patch_processor_source(patched), patched)
 
+    def test_worker_mcp_variant_is_already_idempotent(self) -> None:
+        source = (
+            "class Processor:\n"
+            f"{MCP_TEAM_ANCHOR}"
+            f"{MODE_ANCHOR}"
+            "        butler_turn = False\n"
+            f"{MODE_CLEAR_WORKER}"
+        )
+
+        self.assertEqual(patch_processor_source(source), source)
+
 
 class ButlerManagerPatchTest(unittest.TestCase):
     def test_existing_butler_config_preserves_mcp_servers(self) -> None:
@@ -174,6 +194,28 @@ class ButlerManagerPatchTest(unittest.TestCase):
         )
         self.assertEqual(patch_manager_source(patched), patched)
         compile(patched, "manager.py", "exec")
+
+
+class PeerMcpPatchTest(unittest.TestCase):
+    def test_peer_mcp_is_loaded_with_the_target_expert_defaults(self) -> None:
+        source = (
+            "class TeamManager:\n"
+            "    async def prepare_peer_session(self, call):\n"
+            f"{PEER_SESSION_ANCHOR}"
+            "        return extra\n"
+            f"{PEER_RUNTIME_ANCHOR}"
+            "        return None\n"
+        )
+
+        patched = patch_team_manager_source(source)
+
+        self.assertIn(PEER_MCP_CALL, patched)
+        self.assertIn(PEER_MCP_METHOD, patched)
+        self.assertIn("default_mcp_servers", patched)
+        self.assertIn("prepare_chat_mcp", patched)
+        self.assertIn('extra["mcp_servers"] = peer_mcp', patched)
+        self.assertEqual(patch_team_manager_source(patched), patched)
+        compile(patched, "team_manager.py", "exec")
 
 
 class _Worker:

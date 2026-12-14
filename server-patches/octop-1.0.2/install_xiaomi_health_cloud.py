@@ -15,6 +15,7 @@ def main() -> None:
     for name in (
         "health_trend_memory.py",
         "xiaomi_health_cloud.py",
+        "xiaomi_health_browser.py",
         "xiaomi_health_sync.py",
         "xiaomi_health_alert.py",
         "configure_xiaomi_health.py",
@@ -34,6 +35,7 @@ User=root
 Group=root
 UMask=0077
 Environment=OCTOP_DB=/opt/octop/octop.db
+Environment=OCTOP_XIAOMI_BROWSER_CDP=http://127.0.0.1:9222
 ExecStart=/opt/octop/venv/bin/python /opt/octop/xiaomi_health/xiaomi_health_sync.py
 Nice=10
 TimeoutStartSec=5min

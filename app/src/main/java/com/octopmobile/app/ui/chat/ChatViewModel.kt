@@ -752,6 +752,16 @@ class ChatViewModel(
         }
     }
 
+    /** 单条回复只在本机隐藏；服务端没有对应的按消息删除接口。 */
+    fun hideReply(messageIds: List<String>) {
+        val repo = repository ?: return
+        if (messageIds.isEmpty()) return
+        viewModelScope.launch {
+            repo.hideMessages(messageIds)
+            _notice.value = ChatNotice.ReplyHidden
+        }
+    }
+
     /**
      * 提交人工确认。上游要求决定条数与动作数**严格相等**（`hitl/coordinator.py:197-198`），
      * 所以一个动作一条，用同一个决定类型。
@@ -1466,6 +1476,8 @@ sealed interface ChatNotice {
     data object AttachFailed : ChatNotice
 
     data object TurnDeleted : ChatNotice
+
+    data object ReplyHidden : ChatNotice
 
     data object DownloadStarted : ChatNotice
 

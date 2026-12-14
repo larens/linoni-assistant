@@ -135,6 +135,7 @@ class AppContainer(context: Context) {
             api = api(baseUrl),
             socket = chatSocket(baseUrl, agentId),
             messageDao = database.messages(),
+            hiddenMessageDao = database.hiddenMessages(),
             threadDao = database.threads(),
             pendingOpDao = database.pendingOps(),
             attachmentDao = database.attachments(),
