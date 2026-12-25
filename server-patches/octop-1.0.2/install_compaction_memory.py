@@ -12,8 +12,7 @@ from patch_paths import backups_dir
 PACK_DIR = Path(__file__).resolve().parent
 
 _MARKER = "# [octop compaction-memory]"
-_INSTALL_LINE = (
-    '            mw = install_rolling_summary(mw)\n'
+_INSTALL_BODY = (
     f'{_MARKER}\n'
     '            from octop_harness.middleware.compaction_memory import install_compaction_memory\n'
     '            mw = install_compaction_memory(\n'
@@ -24,6 +23,19 @@ _INSTALL_LINE = (
 )
 
 _ANCHOR = "            mw = install_rolling_summary(mw)\n"
+_ANCHOR_103 = (
+    "            mw = build_configured_summarization_middleware("
+    "orig_factory, args, factory_kwargs, self._config)\n"
+)
+
+
+def patch_agent_source(source: str) -> str:
+    if _MARKER in source:
+        return source
+    anchor = _ANCHOR if _ANCHOR in source else _ANCHOR_103
+    if anchor not in source:
+        raise RuntimeError("install anchor missing")
+    return source.replace(anchor, anchor + _INSTALL_BODY, 1)
 
 
 def _harness_site(site: Path) -> Path:
@@ -54,9 +66,7 @@ def main() -> None:
 
     changed: dict[Path, str] = {}
     if _MARKER not in source:
-        if _ANCHOR not in source:
-            raise RuntimeError(f"install anchor missing in {agent_py}")
-        changed[agent_py] = source.replace(_ANCHOR, _INSTALL_LINE, 1)
+        changed[agent_py] = patch_agent_source(source)
     if not module_py.exists() or module_py.read_text(encoding="utf-8") != module_source:
         changed[module_py] = module_source
 

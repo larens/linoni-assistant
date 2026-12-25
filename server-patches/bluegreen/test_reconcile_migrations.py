@@ -55,6 +55,55 @@ class ReconcileMigrationsTest(unittest.TestCase):
             self.assertIn("version = 30", (migrations / "030_upstream.sql").read_text())
             self.assertFalse((migrations / "022_upstream.sql").exists())
 
+    def test_moves_migrate_shortcut_to_relocated_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            migrations = root / "migrations"
+            custom = root / "custom"
+            migrations.mkdir()
+            custom.mkdir()
+            (migrations / "022_upstream.sql").write_text(migration(22, "upstream"))
+            (migrations / "031_tailscale.sql").write_text(migration(31, "tailscale"))
+            (custom / "022_mobile.sql").write_text(migration(22, "mobile"))
+            (custom / "031_router.sql").write_text(migration(31, "router"))
+            (root / "migrate.py").write_text(
+                "def _apply_sqlite_migration(db, version, path):\n"
+                "    if version == 22:\n"
+                "        _ensure_upstream_schema(db)\n"
+                "        return\n"
+                "    if version == 31:\n"
+                "        _ensure_tailscale_runtime_schema(db)\n"
+                "        return\n"
+                "\n"
+                "def run_migrations(db):\n"
+                "    _grant_default_nav_permissions(db)\n"
+                "    for version, path in _discover(db.dialect):\n"
+                "        if version == 31:\n"
+                "            _ensure_tailscale_runtime_schema(db)\n"
+                "            continue\n"
+            )
+
+            reconcile(custom, migrations)
+
+            migrate = (root / "migrate.py").read_text()
+            self.assertNotIn("if version == 22:", migrate)
+            self.assertNotIn("if version == 31:", migrate)
+            self.assertIn("if version == 32:", migrate)
+            self.assertIn("if version == 33:", migrate)
+            self.assertIn(
+                "if version == 33:\n            _ensure_tailscale_runtime_schema(db)\n"
+                "            continue",
+                migrate,
+            )
+            self.assertIn("def _ensure_local_usage_columns(db: DatabasePool)", migrate)
+            self.assertIn("    _ensure_local_usage_columns(db)\n", migrate)
+            reconcile(custom, migrations)
+            self.assertEqual(reconcile(custom, migrations), {})
+            self.assertEqual(
+                (root / "migrate.py").read_text().count("def _ensure_local_usage_columns"),
+                1,
+            )
+
     def test_resolves_multiple_upstream_collisions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

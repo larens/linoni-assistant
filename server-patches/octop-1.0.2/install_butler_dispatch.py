@@ -237,6 +237,8 @@ def patch_manager_source(source: str) -> str:
 
 
 def patch_processor_source(source: str) -> str:
+    if "outcome: dict[str, Any] | None = None" in source:
+        return _patch_processor_103(source)
     if "automated_cron_turn" not in source:
         if MCP_TEAM_ANCHOR not in source:
             raise RuntimeError("Octop 1.0.2 processor MCP anchor not found")
@@ -253,6 +255,51 @@ def patch_processor_source(source: str) -> str:
         source = source.replace(MODE_CLEAR_OLD, MODE_CLEAR_NEW, 1)
     elif MODE_CLEAR_NEW not in source:
         raise RuntimeError("Octop 1.0.2 processor mode-clear anchor not found")
+    return source
+
+
+def _patch_processor_103(source: str) -> str:
+    if "butler_turn = False" not in source:
+        anchor = (
+            "        if execute_path:\n"
+            "            _overwrite_last_user_text(request, execute_user_message(execute_path, locale))\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("Octop 1.0.3 processor mode anchor not found")
+        source = source.replace(
+            anchor,
+            "        butler_turn = False\n"
+            '        if mode in ("ask", "plan"):\n'
+            "            from octop.infra.agents.butler import butler_settings, is_butler_agent\n"
+            "\n"
+            "            settings_repo = getattr(\n"
+            '                getattr(self._agent_manager, "_repos", None), "settings_repo", None\n'
+            "            )\n"
+            "            if is_butler_agent(agent_id, butler_settings(settings_repo)):\n"
+            "                # The butler never executes directly.  Dispatch must keep\n"
+            "                # working when the composer is in Ask/Plan, so stamp this turn\n"
+            "                # as Craft; the butler tool denylist still limits it to\n"
+            "                # ask_agent and light recall.\n"
+            '                mode = "craft"\n'
+            "                butler_turn = True\n"
+            + anchor,
+            1,
+        )
+    if "is_butler_agent(agent_id, butler_settings(" not in source:
+        anchor = "        # Team hosts only dispatch — never attach MCP tools.\n"
+        if anchor in source:
+            source = source.replace(
+                anchor,
+                "        from octop.infra.agents.butler import butler_settings, is_butler_agent\n"
+                "\n"
+                "        settings_repo = getattr(\n"
+                '            getattr(self._agent_manager, "_repos", None), "settings_repo", None\n'
+                "        )\n"
+                "        if is_butler_agent(agent_id, butler_settings(settings_repo)):\n"
+                "            return None\n"
+                + anchor,
+                1,
+            )
     return source
 
 

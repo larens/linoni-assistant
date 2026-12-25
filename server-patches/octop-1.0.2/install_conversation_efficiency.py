@@ -21,6 +21,31 @@ def _replace_once(source: str, old: str, new: str, *, label: str) -> str:
 
 
 def patch_agent_source(source: str) -> str:
+    # Octop 1.0.3 moved summarization capture behind a helper. Preserve the
+    # legacy text patch for 1.0.2 and hook the equivalent 1.0.3 capture point.
+    if "mw = build_configured_summarization_middleware(orig_factory, args, factory_kwargs, self._config)" in source:
+        if "tune_summarization_keep" not in source:
+            old = "            mw = build_configured_summarization_middleware(orig_factory, args, factory_kwargs, self._config)\n"
+            new_block = (
+                old
+                + "            from octop_harness.middleware.prompt_budget import tune_summarization_keep\n"
+                "            _summary_model = args[0] if args else factory_kwargs.get('model')\n"
+                "            mw = tune_summarization_keep(mw, model=_summary_model)\n"
+                "            from octop_harness.middleware.rolling_summary import install_rolling_summary\n"
+                "            mw = install_rolling_summary(mw)\n"
+                "            from octop_harness.middleware.feed_governance import install_feed_digest\n"
+                "            mw = install_feed_digest(mw)\n"
+                "            from octop_harness.middleware.tool_trace_governance import (\n"
+                "                install_tool_trace_governance,\n"
+                "            )\n"
+                "            mw = install_tool_trace_governance(mw, backend=factory_kwargs.get('backend'))\n"
+            )
+            source = _replace_once(source, old, new_block, label="1.0.3 summarization capture")
+        return source
+    if "harden_summarization_middleware(orig_factory(*args, **kwargs))" not in source:
+        if "tune_summarization_keep" not in source:
+            raise RuntimeError("summarization keep policy anchor not found")
+        return _complete_legacy_governance(source)
     if "tune_summarization_keep" not in source:
         old = "            mw = harden_summarization_middleware(orig_factory(*args, **kwargs))\n"
         new = old + """\
@@ -31,6 +56,10 @@ def patch_agent_source(source: str) -> str:
 """
         source = _replace_once(source, old, new, label="summarization keep policy")
 
+    return _complete_legacy_governance(source)
+
+
+def _complete_legacy_governance(source: str) -> str:
     if "install_rolling_summary" not in source:
         anchor = "            mw = tune_summarization_keep(mw, model=_summary_model)\n"
         rolling = """\

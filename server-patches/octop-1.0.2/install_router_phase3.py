@@ -164,6 +164,10 @@ def patch_message_keys(source: str) -> str:
 
 
 def patch_processor(source: str) -> str:
+    if "def _sync_and_resolve_conversation_mode(" in source or (
+        "outcome: dict[str, Any] | None = None" in source
+    ):
+        return _patch_processor_103(source)
     source = _replace(
         source,
         marker='usage_source = str(meta.get("usage_source") or "chat")',
@@ -262,7 +266,238 @@ def patch_processor(source: str) -> str:
     return source
 
 
+def _patch_processor_103(source: str) -> str:
+    if "trace_id=trace_id," not in source:
+        anchor = (
+            "        usage: dict[str, Any] | None,\n"
+            "        model_ref: str | None = None,\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("processor 1.0.3 usage method anchor not found")
+        source = source.replace(
+            anchor,
+            "        usage: dict[str, Any] | None,\n"
+            '        source: str = "chat",\n'
+            "        trace_id: str | None = None,\n"
+            "        task_id: str | None = None,\n"
+            "        run_id: str | None = None,\n"
+            "        model_ref: str | None = None,\n",
+            1,
+        )
+        record_anchor = (
+            "            usage=usage or {},\n"
+            "            outcome=outcome,\n"
+            "            expected_turn=expected_turn,\n"
+        )
+        if record_anchor not in source:
+            raise RuntimeError("processor 1.0.3 record_turn_usage anchor not found")
+        source = source.replace(
+            record_anchor,
+            "            usage=usage or {},\n"
+            "            source=source,\n"
+            "            trace_id=trace_id,\n"
+            "            task_id=task_id,\n"
+            "            run_id=run_id,\n"
+            "            outcome=outcome,\n"
+            "            expected_turn=expected_turn,\n",
+            1,
+        )
+    if "usage_source: str = \"chat\"," not in source:
+        begin_anchor = (
+            "    async def _begin_chat(\n"
+            '        self, agent_id: str, thread_id: str, user_id: int, *, turn_id: str = "", resume: str = ""\n'
+            "    ) -> ChatTurn:\n"
+        )
+        if begin_anchor not in source:
+            raise RuntimeError("processor 1.0.3 _begin_chat anchor not found")
+        source = source.replace(
+            begin_anchor,
+            "    async def _begin_chat(\n"
+            "        self,\n"
+            "        agent_id: str,\n"
+            "        thread_id: str,\n"
+            "        user_id: int,\n"
+            "        *,\n"
+            '        turn_id: str = "",\n'
+            '        resume: str = "",\n'
+            '        usage_source: str = "chat",\n'
+            "        usage_trace_id: str | None = None,\n"
+            "        usage_task_id: str | None = None,\n"
+            "        usage_run_id: str | None = None,\n"
+            "    ) -> ChatTurn:\n",
+            1,
+        )
+        turn_anchor = (
+            "        turn = ChatTurn(\n"
+            "            turn_id or new_ulid(),\n"
+            "            agent_id,\n"
+            "            thread_id,\n"
+            "            user_id,\n"
+            "            expected if isinstance(expected, str) else None,\n"
+            "        )\n"
+        )
+        if turn_anchor not in source:
+            raise RuntimeError("processor 1.0.3 ChatTurn anchor not found")
+        source = source.replace(
+            turn_anchor,
+            turn_anchor
+            + "        turn.usage_source = usage_source\n"
+            + "        turn.usage_trace_id = usage_trace_id\n"
+            + "        turn.usage_task_id = usage_task_id\n"
+            + "        turn.usage_run_id = usage_run_id\n",
+            1,
+        )
+    if 'getattr(turn, "usage_source"' not in source:
+        anchor_with_outcome = (
+            "                    usage=turn.usage.usage,\n"
+            "                    outcome=turn.result,\n"
+        )
+        replacement_with_outcome = (
+            "                    usage=turn.usage.usage,\n"
+            '                    source=getattr(turn, "usage_source", "chat"),\n'
+            '                    trace_id=getattr(turn, "usage_trace_id", None),\n'
+            '                    task_id=getattr(turn, "usage_task_id", None),\n'
+            '                    run_id=getattr(turn, "usage_run_id", None),\n'
+            "                    outcome=turn.result,\n"
+        )
+        anchor_without_outcome = (
+            "                        usage=turn.usage.usage,\n"
+            "                    )\n"
+        )
+        replacement_without_outcome = (
+            "                        usage=turn.usage.usage,\n"
+            '                        source=getattr(turn, "usage_source", "chat"),\n'
+            '                        trace_id=getattr(turn, "usage_trace_id", None),\n'
+            '                        task_id=getattr(turn, "usage_task_id", None),\n'
+            '                        run_id=getattr(turn, "usage_run_id", None),\n'
+            "                    )\n"
+        )
+        if anchor_with_outcome not in source or anchor_without_outcome not in source:
+            raise RuntimeError("processor 1.0.3 finish_chat usage anchor not found")
+        source = source.replace(
+            anchor_with_outcome, replacement_with_outcome, 1
+        ).replace(anchor_without_outcome, replacement_without_outcome, 1)
+    if "usage_source=str(meta.get(\"usage_source\") or \"chat\")" not in source:
+        begin_call = (
+            "        turn = await self._begin_chat(\n"
+            "            agent_id,\n"
+            "            thread_id,\n"
+            "            user_id,\n"
+            '            turn_id=str(meta.get("_turn_id") or ""),\n'
+            '            resume=str(meta.get("_resume_of") or ""),\n'
+            "        )\n"
+        )
+        if begin_call not in source:
+            raise RuntimeError("processor 1.0.3 dashboard _begin_chat anchor not found")
+        source = source.replace(
+            begin_call,
+            "        turn = await self._begin_chat(\n"
+            "            agent_id,\n"
+            "            thread_id,\n"
+            "            user_id,\n"
+            '            turn_id=str(meta.get("_turn_id") or ""),\n'
+            '            resume=str(meta.get("_resume_of") or ""),\n'
+            '            usage_source=str(meta.get("usage_source") or "chat"),\n'
+            '            usage_trace_id=str(meta.get("trace_id") or "").strip() or None,\n'
+            '            usage_task_id=str(meta.get("task_id") or "").strip() or None,\n'
+            '            usage_run_id=str(meta.get("run_id") or "").strip() or None,\n'
+            "        )\n",
+            1,
+        )
+        call_anchor = "        turn = await self._begin_chat(agent_id, thread_id, user_id)\n"
+        if call_anchor in source:
+            meta_anchor = (
+                "        im_meta = session_metadata_from_message(msg)\n"
+                "\n"
+                "        cmd = parse_slash(msg.text)\n"
+            )
+            if meta_anchor not in source:
+                raise RuntimeError("processor 1.0.3 __call__ meta anchor not found")
+            source = source.replace(
+                meta_anchor,
+                "        im_meta = session_metadata_from_message(msg)\n"
+                "        meta = msg.metadata or {}\n"
+                '        usage_source = str(meta.get("usage_source") or "chat")\n'
+                '        usage_trace_id = str(meta.get("trace_id") or "").strip() or None\n'
+                '        usage_task_id = str(meta.get("task_id") or "").strip() or None\n'
+                '        usage_run_id = str(meta.get("run_id") or "").strip() or None\n'
+                "\n"
+                "        cmd = parse_slash(msg.text)\n",
+                1,
+            )
+            source = source.replace(
+                call_anchor,
+                "        turn = await self._begin_chat(\n"
+                "            agent_id,\n"
+                "            thread_id,\n"
+                "            user_id,\n"
+                "            usage_source=usage_source,\n"
+                "            usage_trace_id=usage_trace_id,\n"
+                "            usage_task_id=usage_task_id,\n"
+                "            usage_run_id=usage_run_id,\n"
+                "        )\n",
+                1,
+            )
+    return source
+
+
+def _patch_server_103(source: str) -> str:
+    if "router_worker_service: Any | None = None" not in source:
+        anchor = "    bridge_manager: Any | None = None\n"
+        if anchor not in source:
+            raise RuntimeError("server 1.0.3 AppRuntime anchor not found")
+        source = source.replace(
+            anchor,
+            anchor + "    router_worker_service: Any | None = None\n",
+            1,
+        )
+    if "self.router_worker_service.retarget_services(services)" not in source:
+        anchor = (
+            "        if self.trajectory_service is not None:\n"
+            "            from octop.infra.history.trajectory.store import TrajectoryStore  # noqa: PLC0415\n"
+            "\n"
+            "            self.trajectory_service.replace_store(TrajectoryStore(services.trajectory_event_repo))\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("server 1.0.3 replace_services anchor not found")
+        source = source.replace(
+            anchor,
+            anchor
+            + "        if self.router_worker_service is not None:\n"
+            + "            self.router_worker_service.retarget_services(services)\n",
+            1,
+        )
+    if "router_worker_service = RouterWorkerService(self)" not in source:
+        anchor = "            bridge_manager=bridge_mgr,\n        )\n"
+        if anchor not in source:
+            raise RuntimeError("server 1.0.3 AppRuntime construction anchor not found")
+        source = source.replace(
+            anchor,
+            anchor
+            + "        from octop.infra.conversation.orchestrator import RouterWorkerService  # noqa: PLC0415\n"
+            + "\n"
+            + "        router_worker_service = RouterWorkerService(self)\n"
+            + "        self.app_runtime.router_worker_service = router_worker_service\n"
+            + "        await router_worker_service.start()\n",
+            1,
+        )
+    if "rt.router_worker_service.shutdown()" not in source:
+        anchor = "                await rt.proactive_scheduler.shutdown()\n"
+        if anchor not in source:
+            raise RuntimeError("server 1.0.3 teardown anchor not found")
+        source = source.replace(
+            anchor,
+            "                if getattr(rt, \"router_worker_service\", None) is not None:\n"
+            "                    await rt.router_worker_service.shutdown()\n"
+            + anchor,
+            1,
+        )
+    return source
+
+
 def patch_server(source: str) -> str:
+    if "thread_message_repo=self.services.repos.thread_message_repo" in source:
+        return _patch_server_103(source)
     source = _replace(
         source,
         marker="router_worker_service: Any | None = None",

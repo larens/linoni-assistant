@@ -59,9 +59,73 @@ def _set_schema_version(path: Path, version: int) -> None:
     path.write_text(updated, encoding="utf-8")
 
 
+def _patch_migrate_shortcuts(migrate_py: Path, moved: dict[int, int]) -> None:
+    if not moved or not migrate_py.exists():
+        return
+    text = migrate_py.read_text(encoding="utf-8")
+    updated = text
+    for source_version, target_version in sorted(moved.items()):
+        old = f"if version == {source_version}:"
+        new = f"if version == {target_version}:"
+        if old not in updated:
+            continue
+        updated = updated.replace(old, new)
+    if updated != text:
+        migrate_py.write_text(updated, encoding="utf-8")
+
+
+def _migrate_shortcuts_valid(migrations_dir: Path) -> None:
+    migrate_py = migrations_dir.parent / "migrate.py"
+    if not migrate_py.exists():
+        return
+    text = migrate_py.read_text(encoding="utf-8")
+    versions = {
+        int(match.group(1))
+        for match in re.finditer(r"if version == (\d+):", text)
+    }
+    for version in sorted(versions):
+        if not any(_logical_name(path)[0] == version for path in _migration_files(migrations_dir)):
+            raise RuntimeError(f"migration shortcut references missing version {version}")
+
+
+def _install_schema_repair(migrations_dir: Path) -> None:
+    """Preserve custom columns recreated after an upstream usage_log rebuild."""
+    migrate_py = migrations_dir.parent / "migrate.py"
+    if not migrate_py.exists():
+        return
+    text = migrate_py.read_text(encoding="utf-8")
+    marker = "# [octop local-schema-repair]"
+    if marker in text:
+        return
+    anchor = '    _grant_default_nav_permissions(db)\n'
+    if anchor not in text:
+        return
+    repair = '''\
+    # [octop local-schema-repair]
+    _ensure_local_usage_columns(db)
+'''
+    helper = '''\
+
+def _ensure_local_usage_columns(db: DatabasePool) -> None:
+    if not _table_exists(db, "usage_log"):
+        return
+    for column in ("trace_id", "task_id", "run_id"):
+        if column not in _table_columns(db, "usage_log"):
+            _ensure_column(db, "usage_log", column, "TEXT")
+
+'''
+    text = text.replace(anchor, repair + anchor, 1)
+    match = re.search(r"\ndef run_migrations\([^)]*\)[^:]*:\n", text)
+    if match is None:
+        raise RuntimeError("migrate.py run_migrations anchor not found")
+    text = text[: match.start()] + helper + text[match.start() :]
+    migrate_py.write_text(text, encoding="utf-8")
+
+
 def reconcile(custom_dir: Path, migrations_dir: Path) -> dict[int, list[str]]:
     custom_names = copy_custom_migrations(custom_dir, migrations_dir)
     changes: dict[int, list[str]] = {}
+    moved_versions: dict[int, int] = {}
     next_version = max(version for version, _, _ in filter(None, map(_logical_name, _migration_files(migrations_dir)))) + 1
 
     while True:
@@ -111,8 +175,12 @@ def reconcile(custom_dir: Path, migrations_dir: Path) -> dict[int, list[str]]:
                 source.rename(target)
                 _set_schema_version(target, next_version)
                 changes.setdefault(collision, []).append(f"{source.name} -> {target.name}")
+                moved_versions[collision] = next_version
             next_version += 1
 
+    _patch_migrate_shortcuts(migrations_dir.parent / "migrate.py", moved_versions)
+    _migrate_shortcuts_valid(migrations_dir)
+    _install_schema_repair(migrations_dir)
     return changes
 
 

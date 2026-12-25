@@ -141,7 +141,7 @@ def _replace_once(source: str, old: str, new: str, *, label: str) -> str:
 
 
 def _patch_conversation_mode(source: str) -> str:
-    if CONVERSATION_MARKER in source:
+    if "worker_mode" in source or "octop_worker" in source:
         return source
     return _replace_once(source, CM_OLD, CM_NEW, label="conversation_mode")
 
@@ -149,14 +149,78 @@ def _patch_conversation_mode(source: str) -> str:
 def _patch_processor(source: str) -> str:
     if WORKER_FLAG_MARKER in source:
         return source
+    if "def _stamp_turn_conversation_mode(" in source:
+        anchor = '''        if execute_path:
+            _overwrite_last_user_text(request, execute_user_message(execute_path, locale))
+        self._attach_conversation_mode(request, mode)
+'''
+        replacement = '''        if execute_path:
+            _overwrite_last_user_text(request, execute_user_message(execute_path, locale))
+        worker_turn = bool((meta or {}).get("worker") is True)
+        if worker_turn:
+            request_config = request.get("configurable")
+            if not isinstance(request_config, dict):
+                request_config = {}
+            request_config["octop_worker"] = True
+            role = str((meta or {}).get("worker_role") or "").strip()
+            if role:
+                request_config["octop_worker_role"] = role
+            allowed = (meta or {}).get("worker_allowed_tools")
+            if isinstance(allowed, list):
+                request_config["octop_worker_allowed_tools"] = [
+                    str(name).strip() for name in allowed if str(name).strip()
+                ]
+            request["configurable"] = request_config
+        self._attach_conversation_mode(request, mode)
+'''
+        source = _replace_once(source, anchor, replacement, label="processor-worker")
+        old_mode = '''        if mode in ("ask", "plan"):
+            request.pop("mcp_servers", None)
+            request["skills"] = []
+        elif mcp_servers:
+            request["mcp_servers"] = mcp_servers
+'''
+        new_mode = '''        if mode in ("ask", "plan") and not worker_turn:
+            request.pop("mcp_servers", None)
+            request["skills"] = []
+        elif mcp_servers:
+            request["mcp_servers"] = mcp_servers
+'''
+        source = _replace_once(source, old_mode, new_mode, label="processor-mode")
+        old_resolve = '''            apply_defaults=apply_defaults,
+        )
+        mcp_servers = resolved_mcp.harness if resolved_mcp is not None else None
+'''
+        new_resolve = '''            apply_defaults=apply_defaults,
+            raise_on_failure=not (meta.get("worker") is True),
+        )
+        mcp_servers = resolved_mcp.harness if resolved_mcp is not None else None
+'''
+        return _replace_once(source, old_resolve, new_resolve, label="processor-mcp")
     source = _replace_once(source, ATTACH_OLD, ATTACH_NEW, label="processor-worker")
     source = _replace_once(source, MODE_OLD, MODE_NEW, label="processor-mode")
     return _replace_once(source, RESOLVE_OLD, RESOLVE_NEW, label="processor-mcp")
 
 
 def _patch_harness_request(source: str) -> str:
-    if 'configurable.get("octop_worker") is not True' in source:
+    if (
+        'configurable.get("octop_worker") is not True' in source
+        or 'if not configurable.get("octop_worker")' in source
+    ):
         return source
+    if "def _restrict_ask_plan_config(" in source:
+        old = '''    configurable["conversation_mode"] = mode
+    configurable["skills"] = []
+    configurable["mcp_servers"] = []
+    configurable.pop("mcp_use_default", None)
+'''
+        new = '''    configurable["conversation_mode"] = mode
+    configurable["skills"] = []
+    if configurable.get("octop_worker") is not True:
+        configurable["mcp_servers"] = []
+        configurable.pop("mcp_use_default", None)
+'''
+        return _replace_once(source, old, new, label="harness-request")
     return _replace_once(source, REQUEST_OLD, REQUEST_NEW, label="harness-request")
 
 

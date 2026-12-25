@@ -431,6 +431,9 @@ def _replace_once(source: str, original: str, patched: str, *, marker: str) -> s
 
 def patch_catalog_source(source: str) -> str:
     """Add anonymous auth, catalog token-header fields, and auth UI handling."""
+    # Octop 1.0.3 ships anonymous auth and mcp_auth_header parsing natively.
+    if '    "anonymous",' in source and "mcp_auth_header: str | None = None" in source:
+        return source
     if AUTH_KIND_END_PATCHED in source:
         catalog_patched = source
     elif AUTH_KIND_END in source:
@@ -459,6 +462,61 @@ def patch_catalog_source(source: str) -> str:
 
 def patch_builder_source(source: str) -> str:
     """Allow anonymous credentials and catalog-driven remote authentication."""
+    if "def _build_remote_spec_base(" in source:
+        if 'if entry.kind == "didi":' not in source:
+            raise ValueError("Octop 1.0.3 connector builder anchor not found")
+        if 'if entry.auth_kind == "anonymous":\n        mcp_url' not in source:
+            source = source.replace(
+                'def _build_remote_spec_base(entry: ConnectorCatalogEntry, creds: dict[str, Any]) -> dict[str, Any]:\n    if entry.kind == "didi":',
+                '''def _build_remote_spec_base(entry: ConnectorCatalogEntry, creds: dict[str, Any]) -> dict[str, Any]:
+    if entry.auth_kind == "anonymous":
+        mcp_url = (entry.mcp_url or "").strip()
+        if not mcp_url:
+            raise ValueError(f"connector {entry.kind} is missing mcp_url")
+        spec: dict[str, Any] = {
+            "transport": "http",
+            "url": mcp_url,
+            "headers": _mcp_http_headers(),
+        }
+        if entry.allowed_tools is not None:
+            spec["allowed_tools"] = list(entry.allowed_tools)
+        return spec
+    if entry.kind == "didi":''',
+                1,
+            )
+        if 'entry.auth_kind == "personal_token" and entry.mcp_url and entry.mcp_auth_header' not in source:
+            source = source.replace(
+                'def _build_remote_spec_base(entry: ConnectorCatalogEntry, creds: dict[str, Any]) -> dict[str, Any]:\n',
+                '''def _build_remote_spec_base(entry: ConnectorCatalogEntry, creds: dict[str, Any]) -> dict[str, Any]:
+    if entry.auth_kind == "personal_token" and entry.mcp_url and entry.mcp_auth_header:
+        token = str(creds.get("token") or creds.get("access_token") or "").strip()
+        if not token:
+            raise ValueError("token is required")
+        headers = _mcp_http_headers()
+        headers[entry.mcp_auth_header] = f"{entry.mcp_auth_prefix or ''}{token}"
+        spec: dict[str, Any] = {
+            "transport": "http",
+            "url": entry.mcp_url,
+            "headers": headers,
+        }
+        if entry.allowed_tools is not None:
+            spec["allowed_tools"] = list(entry.allowed_tools)
+        return spec
+''',
+                1,
+            )
+        if 'if entry.auth_kind == "anonymous":\n        return {"anonymous": True}' not in source:
+            source = source.replace(
+                '    out: dict[str, Any] = {}  # pre-declare to avoid mypy no-redef errors\n\n    if entry.auth_kind == "personal_token":',
+                '''    out: dict[str, Any] = {}  # pre-declare to avoid mypy no-redef errors
+
+    if entry.auth_kind == "anonymous":
+        return {"anonymous": True}
+
+    if entry.auth_kind == "personal_token":''',
+                1,
+            )
+        return source
     credential_patched = _replace_once(
         source,
         VALIDATE_ORIGINAL,

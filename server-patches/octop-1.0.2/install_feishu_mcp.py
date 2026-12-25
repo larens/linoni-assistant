@@ -133,6 +133,33 @@ def patch_authorization_metadata_source(source: str) -> str:
     """Apply the RFC 8414 fallback once, preserving the original code path."""
     if "_authorization_metadata_urls" in source and "inserted_path" in source:
         return source
+    # Octop 1.0.3 ships RFC 8414 path insertion in the provider client.
+    # Keep it, but retain the legacy suffix fallback used by Feishu's endpoint.
+    if ".well-known/oauth-authorization-server{issuer_path}" in source:
+        if "_feishu_metadata_urls" in source:
+            return source
+        old = """\
+    await _ensure_mcp_oauth_url(metadata_url, issuer=issuer, field="issuer_metadata")
+    r = await safe_request("GET", metadata_url, timeout=20.0)
+    r.raise_for_status()
+"""
+        new = """\
+    _feishu_metadata_urls = [
+        f"{parsed.scheme}://{parsed.netloc}{issuer_path}"
+        "/.well-known/oauth-authorization-server",
+        metadata_url,
+    ]
+    for index, candidate in enumerate(dict.fromkeys(_feishu_metadata_urls)):
+        await _ensure_mcp_oauth_url(candidate, issuer=issuer, field="issuer_metadata")
+        r = await safe_request("GET", candidate, timeout=20.0)
+        if r.status_code == 404 and index + 1 < len(_feishu_metadata_urls):
+            continue
+        r.raise_for_status()
+        break
+"""
+        if old not in source:
+            raise ValueError("Octop 1.0.3 OAuth metadata anchor not found")
+        return source.replace(old, new, 1)
     if OLD_FETCH_METADATA not in source:
         raise ValueError("Octop 1.0.2 OAuth metadata anchor not found")
     return source.replace(OLD_FETCH_METADATA, NEW_FETCH_METADATA, 1)

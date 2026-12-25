@@ -11,6 +11,10 @@ threads_path = site / "infra/gateway/threads.py"
 gateway_path = site / "infra/gateway/gateway.py"
 
 source = delivery_path.read_text()
+if "async def _bind_latest_thread(" in source and "pinned_thread_id(" in source:
+    # Upstream now isolates deliveries per thread and handles virtual sessions
+    # itself. Keep the historical patch as a no-op for 1.0.3+.
+    raise SystemExit(0)
 
 # The first deployment moved the session creation out of the lock but left the
 # temporary string literal. Remove it before matching either anchor so reruns

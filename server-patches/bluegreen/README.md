@@ -66,14 +66,18 @@ or production database:
 1. Creates an isolated Python 3.12 virtualenv.
 2. Installs the exact requested Octop version from PyPI.
 3. Copies the custom migration pack and moves upstream migration collisions to
-   unused version numbers.
+   unused version numbers. When upstream `migrate.py` hard-codes fast paths for
+   the collided versions, those shortcut guards are rewritten to the new
+   version numbers too, and local `usage_log` attribution columns are ensured
+   after migrations.
 4. Reapplies every custom patch and runs the patch unit tests.
 5. Copies the current SQLite database through the SQLite backup API.
 6. Disables agents, channels, cron jobs, proactive care, and monitors in the
    candidate database.
 7. Starts the candidate on `127.0.0.1:18088`.
 8. Tests health, login, agents, providers, threads, cron, Today, mobile diaries,
-   and the managed-update guard.
+   Router main-conversation/tasks/team-roster endpoints, worker status, and the
+   managed-update guard.
 
 The patch pack also installs `/opt/octop/ops/memory_safe_switch.py` and enables
 the half-hour `octop-memory-health.timer`. System backups snapshot every

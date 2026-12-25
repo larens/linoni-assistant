@@ -22,7 +22,7 @@ shutil.copyfile(health_source, health_target)
 
 source = delivery_path.read_text()
 time_anchor = "import logging\n"
-if "\nimport time\n" not in source:
+if "\nimport time\n" not in source and "import time\n" not in source:
     if time_anchor not in source:
         raise SystemExit("Octop 1.0.2 cron delivery time import anchor not found")
     source = source.replace(time_anchor, "import logging\nimport time\n", 1)
@@ -92,23 +92,41 @@ else:
 
 text_anchor = '''        await self._gateway.push_session_text(
             session,
-            command.prompt,
+            outbound,
             title_source=title_source,
         )
-        await self._notify_best_effort(session, command.agent_id, command.prompt)
+        await self._notify_best_effort(session, command.agent_id, outbound)
 '''
 text_fixed = '''        await self._gateway.push_session_text(
             session,
-            command.prompt,
+            outbound,
             title_source=title_source,
         )
-        await self._publish_today_card_best_effort(command, session, command.prompt)
-        await self._notify_best_effort(session, command.agent_id, command.prompt)
+        await self._publish_today_card_best_effort(command, session, outbound)
+        await self._notify_best_effort(session, command.agent_id, outbound)
 '''
 if text_fixed not in source:
-    if text_anchor not in source:
-        raise SystemExit("Octop 1.0.2 cron text delivery anchor not found")
-    source = source.replace(text_anchor, text_fixed, 1)
+    if source.count(text_anchor) == 1:
+        source = source.replace(text_anchor, text_fixed, 1)
+    else:
+        outbound_anchor = '''        await self._gateway.push_session_text(
+            session,
+            outbound,
+            title_source=title_source,
+        )
+        await self._notify_best_effort(session, command.agent_id, outbound)
+'''
+        outbound_fixed = '''        await self._gateway.push_session_text(
+            session,
+            outbound,
+            title_source=title_source,
+        )
+        await self._publish_today_card_best_effort(command, session, outbound)
+        await self._notify_best_effort(session, command.agent_id, outbound)
+'''
+        if outbound_anchor not in source:
+            raise SystemExit("Octop 1.0.2 cron text delivery anchor not found")
+        source = source.replace(outbound_anchor, outbound_fixed, 1)
 
 agent_anchor = '''        await self._gateway.push_session_text(
             session,

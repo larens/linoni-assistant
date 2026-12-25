@@ -7,6 +7,11 @@ from patch_paths import octop_site
 
 path = octop_site() / "infra/cron/tools.py"
 source = path.read_text()
+# Octop 1.0.3 runs cron through its own latest/history/fresh thread policy.
+# Forcing every job onto a shared cron session key would bypass that upstream
+# isolation and mix unrelated scheduled runs together.
+if "_bind_latest_thread(" in (octop_site() / "infra/cron/delivery.py").read_text():
+    raise SystemExit(0)
 old = """                session_key=session_key,
                 enabled=enabled,
 """

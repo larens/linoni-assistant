@@ -58,8 +58,8 @@ cp artifact_shares.py "$site/api/routers/artifact_shares.py"
 /opt/octop/venv/bin/python install_peer_budget.py
 /opt/octop/venv/bin/python install_router_collaboration.py
 /opt/octop/venv/bin/python install_router_worker_mcp.py
-/opt/octop/venv/bin/python install_compaction_memory.py
 /opt/octop/venv/bin/python install_conversation_efficiency.py
+/opt/octop/venv/bin/python install_compaction_memory.py
 /opt/octop/venv/bin/python install_feishu_group_monitor.py
 /opt/octop/venv/bin/python install_usage_today_cards.py
 /opt/octop/venv/bin/python install_life_today_cards.py

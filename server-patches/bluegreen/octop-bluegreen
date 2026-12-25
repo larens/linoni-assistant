@@ -220,7 +220,10 @@ apply_patch_pack() {
     "$release/venv/bin/python" install_router_phase4.py
     "$release/venv/bin/python" install_butler_dispatch.py
     "$release/venv/bin/python" install_peer_budget.py
+    "$release/venv/bin/python" install_router_collaboration.py
+    "$release/venv/bin/python" install_router_worker_mcp.py
     "$release/venv/bin/python" install_conversation_efficiency.py
+    "$release/venv/bin/python" install_compaction_memory.py
     "$release/venv/bin/python" install_feishu_group_monitor.py
     "$release/venv/bin/python" install_usage_today_cards.py
     "$release/venv/bin/python" install_life_today_cards.py
@@ -246,6 +249,8 @@ apply_patch_pack() {
     "$site/octop/infra/conversation/retention.py" \
     "$site/octop/infra/conversation/orchestrator.py" \
     "$site/octop/infra/conversation/dispatch_plans.py" \
+    "$site/octop/infra/conversation/team_roster.py" \
+    "$site/octop/infra/conversation/worker_contract.py" \
     "$site/octop/infra/agents/butler.py" \
     "$site/octop/infra/agents/middleware/butler_tools.py" \
     "$site/octop_harness/teams/team_manager.py" \
@@ -259,8 +264,13 @@ apply_patch_pack() {
     "$site/octop/infra/agents/middleware/coffee_order_today.py" \
     "$site/octop/infra/gateway/process/message_keys.py" \
     "$site/octop/infra/gateway/process/processor.py" \
+    "$site/octop/infra/gateway/process/usage_record.py" \
     "$site/octop/infra/gateway/threads.py" \
     "$site/octop/infra/db/repos/threads.py" \
+    "$site/octop/infra/db/repos/usage.py" \
+    "$site/octop/infra/cron/job.py" \
+    "$site/octop/infra/cron/manager.py" \
+    "$site/octop/infra/db/repos/cron.py" \
     "$site/octop/infra/agents/threads/turn_delete.py" \
     "$site/octop/infra/today/cron_cards.py" \
     "$site/octop/infra/today/didi_ride_cards.py" \
@@ -285,6 +295,9 @@ apply_patch_pack() {
     "$site/octop/infra/connectors/gateway/adapters/feishu_cli.py" \
     "$site/octop/infra/server.py" \
     "$site/octop/api/routers/connectors.py"
+  if [ -f "$site/octop/infra/cron/live_run.py" ]; then
+    "$release/venv/bin/python" -m py_compile "$site/octop/infra/cron/live_run.py"
+  fi
 }
 
 run_patch_tests() {
@@ -301,9 +314,11 @@ run_patch_tests() {
     "$release/venv/bin/python" test_router_phase3.py
     "$release/venv/bin/python" test_router_phase35.py
     "$release/venv/bin/python" test_router_phase4.py
+    "$release/venv/bin/python" test_router_collaboration.py
     "$release/venv/bin/python" test_butler_policy.py
     "$release/venv/bin/python" test_peer_budget.py
     "$release/venv/bin/python" test_conversation_efficiency.py
+    "$release/venv/bin/python" test_compaction_memory.py
     "$release/venv/bin/python" test_feed_and_router_governance.py
     "$release/venv/bin/python" test_artifact_shares.py
     "$release/venv/bin/python" test_artifact_lifecycle.py
@@ -326,6 +341,7 @@ run_patch_tests() {
       test_life_today_cards.py \
       test_today_recommendations.py \
       test_today_automatic_news.py \
+      test_today_tracking.py \
       test_today_feedback_semantics.py \
       test_proactive_scheduler.py \
       test_proactive_sources.py \

@@ -413,6 +413,8 @@ def _replace_once(source: str, original: str, patched: str, *, marker: str) -> s
 
 def patch_catalog_source(source: str) -> str:
     """Add the URL-template field used by key-in-query MCP providers."""
+    if "mcp_url_template: str | None = None" in source:
+        return source
     patched = _replace_once(
         source,
         CATALOG_FIELD_ORIGINAL,
@@ -429,6 +431,64 @@ def patch_catalog_source(source: str) -> str:
 
 def patch_builder_source(source: str) -> str:
     """Add URL/header API-key auth, local stdio specs, and complete redaction."""
+    # Octop 1.0.3 has a generic remote builder. Keep the official OAuth path,
+    # then add the custom template/API-key/long-tail behavior on top.
+    if "def _build_remote_spec_base(" in source:
+        anchor = (
+            "def _build_remote_spec_base(entry: ConnectorCatalogEntry, "
+            "creds: dict[str, Any]) -> dict[str, Any]:\n"
+        )
+        if 'if entry.kind == "railway-12306":' not in source:
+            if anchor not in source:
+                raise ValueError("Octop 1.0.3 connector builder anchor not found")
+            source = source.replace(
+                anchor,
+                anchor
+                + '''    token = str(
+        creds.get("token") or creds.get("api_key") or creds.get("access_token") or ""
+    ).strip()
+    if entry.auth_kind in {"personal_token", "api_key"} and entry.mcp_url_template:
+        if not token:
+            raise ValueError("token is required")
+        if "{token}" not in entry.mcp_url_template:
+            raise ValueError(f"connector {entry.kind} mcp_url_template is missing {{token}}")
+        spec: dict[str, Any] = {
+            "transport": "http",
+            "url": entry.mcp_url_template.replace("{token}", quote(token, safe="")),
+            "headers": _mcp_http_headers(),
+        }
+        if entry.allowed_tools is not None:
+            spec["allowed_tools"] = list(entry.allowed_tools)
+        return spec
+    if entry.auth_kind == "api_key" and entry.mcp_url and entry.mcp_auth_header:
+        if not token:
+            raise ValueError("api_key is required")
+        headers = _mcp_http_headers()
+        headers[entry.mcp_auth_header] = f"{entry.mcp_auth_prefix or ''}{token}"
+        spec = {"transport": "http", "url": entry.mcp_url, "headers": headers}
+        if entry.allowed_tools is not None:
+            spec["allowed_tools"] = list(entry.allowed_tools)
+        return spec
+''',
+                1,
+            )
+        source = _replace_once(
+            source,
+            STDIO_RAISE,
+            STDIO_PATCHED,
+            marker='if entry.kind == "railway-12306":',
+        )
+        if "lowered.endswith(\"-key\")" not in source:
+            old = '''            for key in list(redacted):
+                if _is_sensitive_header_name(str(key)):
+                    redacted[key] = "***"'''
+            new = '''            for key in list(redacted):
+                lowered = str(key).lower()
+                if _is_sensitive_header_name(str(key)) or lowered.endswith("-key"):
+                    redacted[key] = "***"'''
+            if old in source:
+                source = source.replace(old, new, 1)
+        return source
     patched = _replace_once(
         source,
         REMOTE_SPEC_ORIGINAL,

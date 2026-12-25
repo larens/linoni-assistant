@@ -232,10 +232,38 @@ def run(base_url: str, credentials_path: Path) -> dict[str, Any]:
             f"/api/agents/{agent_id}/tasks/worker-status",
             token,
         ),
+        "main_conversation": _expect_status(
+            base_url,
+            f"/api/agents/{agent_id}/main-conversation",
+            token,
+        ),
+        "main_conversation_events": _expect_status(
+            base_url,
+            f"/api/agents/{agent_id}/main-conversation/events?limit=1",
+            token,
+        ),
+        "router_tasks": _expect_status(
+            base_url,
+            f"/api/agents/{agent_id}/tasks?limit=1",
+            token,
+        ),
+        "team_roster": _expect_status(
+            base_url,
+            f"/api/agents/{agent_id}/router/team-roster",
+            token,
+        ),
     }
     managed = checks["update"]
     if not isinstance(checks["interests"], list):
         raise SmokeFailure("interest monitors endpoint did not return a list")
+    if not checks["main_conversation"].get("conversation_id"):
+        raise SmokeFailure("main conversation endpoint did not return an id")
+    if not isinstance(checks["main_conversation_events"], list):
+        raise SmokeFailure("main conversation events did not return a list")
+    if not isinstance(checks["router_tasks"], list):
+        raise SmokeFailure("router tasks endpoint did not return a list")
+    if not isinstance(checks["team_roster"].get("roles"), list):
+        raise SmokeFailure("team roster endpoint did not return roles")
     if managed.get("managed_update") is not True or managed.get("has_update") is not False:
         raise SmokeFailure(f"managed updater is not active: {managed}")
     blocked_status, blocked = _request(

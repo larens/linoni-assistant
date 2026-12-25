@@ -477,6 +477,8 @@ def patch_cron_manager_source(source: str) -> str:
 
 
 def patch_cron_repo_source(source: str) -> str:
+    if "def finish_run(" in source and "run_lease_token" in source:
+        return _patch_cron_repo_103(source)
     if "consecutive_failures: int" not in source or "next_retry_at: int | None" not in source:
         row_anchor = "    last_error: str | None\n"
         if row_anchor not in source:
@@ -592,7 +594,105 @@ def patch_cron_repo_source(source: str) -> str:
     return source.replace(anchor, methods + anchor, 1)
 
 
+def _patch_cron_repo_103(source: str) -> str:
+    if "consecutive_failures: int" not in source:
+        row_anchor = "    run_lease_until: int | None = None\n"
+        if row_anchor not in source:
+            raise RuntimeError("cron repo 1.0.3 row anchor not found")
+        source = source.replace(
+            row_anchor,
+            row_anchor
+            + "    consecutive_failures: int = 0\n"
+            + "    next_retry_at: int | None = None\n",
+            1,
+        )
+        land_anchor = '            run_lease_until=opt_int(cell(r, "run_lease_until")),\n'
+        if land_anchor not in source:
+            raise RuntimeError("cron repo 1.0.3 from_row anchor not found")
+        source = source.replace(
+            land_anchor,
+            land_anchor
+            + '            consecutive_failures=int(cell(r, "consecutive_failures") or 0),\n'
+            + '            next_retry_at=opt_int(cell(r, "next_retry_at")),\n',
+            1,
+        )
+        public_anchor = '            "last_status": self.last_status,\n'
+        if public_anchor not in source:
+            raise RuntimeError("cron repo 1.0.3 to_public_dict anchor not found")
+        source = source.replace(
+            public_anchor,
+            public_anchor
+            + '            "consecutive_failures": self.consecutive_failures,\n',
+            1,
+        )
+    if "def record_failure" not in source:
+        anchor = '''\
+    def mark_missed(self, cron_id: str) -> bool:
+'''
+        methods = '''\
+    def clear_failures(self, cron_id: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE cron_jobs SET consecutive_failures = 0, next_retry_at = NULL, "
+                "updated_at = ? WHERE cron_id = ?",
+                (now_ts(), cron_id),
+            )
+
+    def reset_failures(self, cron_id: str) -> None:
+        self.clear_failures(cron_id)
+
+    def record_failure(
+        self,
+        cron_id: str,
+        *,
+        ts: int,
+        status: str,
+        error: str | None,
+        backoff_seconds: tuple[int, ...],
+        failure_limit: int,
+    ) -> tuple[int, int | None, bool]:
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT consecutive_failures FROM cron_jobs WHERE cron_id = ?",
+                (cron_id,),
+            ).fetchone()
+            if row is None:
+                return 0, None, False
+            failures = int(row["consecutive_failures"] or 0) + 1
+            blocked = failures >= failure_limit
+            next_retry_at = (
+                None
+                if blocked
+                else ts + backoff_seconds[min(failures - 1, len(backoff_seconds) - 1)]
+            )
+            conn.execute(
+                "UPDATE cron_jobs SET last_run_at = ?, last_status = ?, last_error = ?, "
+                "consecutive_failures = ?, next_retry_at = ?, "
+                "enabled = CASE WHEN ? THEN 0 ELSE enabled END, updated_at = ? "
+                "WHERE cron_id = ?",
+                (
+                    ts,
+                    status,
+                    error,
+                    failures,
+                    next_retry_at,
+                    int(blocked),
+                    now_ts(),
+                    cron_id,
+                ),
+            )
+        return failures, next_retry_at, blocked
+
+'''
+        if anchor not in source:
+            raise RuntimeError("cron repo 1.0.3 methods anchor not found")
+        source = source.replace(anchor, methods + anchor, 1)
+    return source
+
+
 def patch_cron_job_source(source: str) -> str:
+    if "lease_token: str | None = None" in source and "disable_after: bool = False" in source:
+        return _patch_cron_job_103(source)
     if "CRON_FAILURE_LIMIT = 3" not in source:
         anchor = "logger = logging.getLogger(__name__)\n"
         if anchor not in source:
@@ -700,7 +800,243 @@ def patch_cron_job_source(source: str) -> str:
     return source
 
 
+def _patch_cron_job_103(source: str) -> str:
+    if "from typing import TYPE_CHECKING, Any\n" not in source:
+        if "from typing import TYPE_CHECKING\n" not in source:
+            raise RuntimeError("cron job typing import anchor not found")
+        source = source.replace(
+            "from typing import TYPE_CHECKING\n",
+            "from typing import TYPE_CHECKING, Any\n",
+            1,
+        )
+    if "CRON_FAILURE_LIMIT = 3" not in source:
+        anchor = "logger = logging.getLogger(__name__)\n"
+        if anchor not in source:
+            raise RuntimeError("cron job logger anchor not found")
+        source = source.replace(
+            anchor,
+            anchor
+            + "\nCRON_FAILURE_LIMIT = 3\n"
+            + "RETRY_BACKOFF_SECONDS = (60, 300, 1800)\n",
+            1,
+        )
+    if "budget_gate: Any | None = None" not in source:
+        anchor = "        audit_repo: AuditRepo,\n    ) -> None:\n"
+        if anchor not in source:
+            raise RuntimeError("cron job init anchor not found")
+        source = source.replace(
+            anchor,
+            "        audit_repo: AuditRepo,\n"
+            "        budget_gate: Any | None = None,\n"
+            "    ) -> None:\n",
+            1,
+        )
+        source = source.replace(
+            "        self._audit_repo = audit_repo\n",
+            "        self._audit_repo = audit_repo\n"
+            "        self._budget_gate = budget_gate\n",
+            1,
+        )
+        from_row_anchor = "        audit_repo: AuditRepo,\n    ) -> CronJob:\n"
+        if from_row_anchor not in source:
+            raise RuntimeError("cron job from_row anchor not found")
+        source = source.replace(
+            from_row_anchor,
+            "        audit_repo: AuditRepo,\n"
+            "        budget_gate: Any | None = None,\n"
+            "    ) -> CronJob:\n",
+            1,
+        )
+        source = source.replace(
+            "            audit_repo=audit_repo,\n        )\n",
+            "            audit_repo=audit_repo,\n"
+            "            budget_gate=budget_gate,\n"
+            "        )\n",
+            1,
+        )
+    if "def record_run" not in source:
+        anchor = "    async def run(\n"
+        if anchor not in source:
+            raise RuntimeError("cron job run anchor not found")
+        source = source.replace(
+            anchor,
+            "    def record_run(\n"
+            "        self,\n"
+            "        *,\n"
+            "        status: str,\n"
+            "        error: str | None,\n"
+            "    ) -> None:\n"
+            "        if status == \"ok\":\n"
+            "            self._cron_repo.clear_failures(self._cron_id)\n"
+            "            return\n"
+            "        failures, _next_retry_at, blocked = self._cron_repo.record_failure(\n"
+            "            self._cron_id,\n"
+            "            ts=int(time.time()),\n"
+            "            status=status,\n"
+            "            error=error,\n"
+            "            backoff_seconds=RETRY_BACKOFF_SECONDS,\n"
+            "            failure_limit=CRON_FAILURE_LIMIT,\n"
+            "        )\n"
+            "        if blocked:\n"
+            "            logger.warning(\n"
+            "                \"cron job %s blocked after %s consecutive failures\",\n"
+            "                self._cron_id,\n"
+            "                failures,\n"
+            "            )\n"
+            "\n"
+            + anchor,
+            1,
+        )
+    run_anchor = "        METRICS.inc(\"cron_runs_total\")\n        ts = int(time.time())\n"
+    if "budget_lease = None" not in source:
+        if run_anchor not in source:
+            raise RuntimeError("cron job run body anchor not found")
+        source = source.replace(
+            run_anchor,
+            run_anchor
+            + "        previous = self._cron_repo.get(self._cron_id)\n"
+            + "        if (\n"
+            + "            previous is not None\n"
+            + "            and not bool(previous.enabled)\n"
+            + "            and int(getattr(previous, \"consecutive_failures\", 0) or 0)\n"
+            + "            >= CRON_FAILURE_LIMIT\n"
+            + "        ):\n"
+            + "            logger.warning(\n"
+            + "                \"cron job %s is blocked after %s consecutive failures\",\n"
+            + "                self._cron_id,\n"
+            + "                previous.consecutive_failures,\n"
+            + "            )\n"
+            + "            self._audit_repo.write(\n"
+            + "                actor=ACTOR_SYSTEM,\n"
+            + "                action=\"cron.run_blocked_failures\",\n"
+            + "                target=self._cron_id,\n"
+            + "                payload=str(previous.last_error or \"repeated failures\"),\n"
+            + "            )\n"
+            + "            return True\n"
+            + "        budget_lease = None\n"
+            + "        if self._budget_gate is not None:\n"
+            + "            try:\n"
+            + "                budget_lease = self._budget_gate.start(\n"
+            + "                    surface=\"cron\",\n"
+            + "                    agent_id=self._agent_id,\n"
+            + "                    user_id=self._user_id,\n"
+            + "                    source_id=self._cron_id,\n"
+            + "                )\n"
+            + "            except Exception as exc:\n"
+            + "                METRICS.inc(\"cron_errors_total\")\n"
+            + "                err = str(exc)\n"
+            + "                logger.warning(\n"
+            + "                    \"cron job %s blocked by router budget: %s\",\n"
+            + "                    self._cron_id,\n"
+            + "                    err,\n"
+            + "                )\n"
+            + "                recorded = self._record(\n"
+            + "                    ts,\n"
+            + "                    \"error\",\n"
+            + "                    err,\n"
+            + "                    lease_token=lease_token,\n"
+            + "                    disable_after=disable_after,\n"
+            + "                )\n"
+            + "                if not recorded:\n"
+            + "                    self._lost(raise_on_error=raise_on_error)\n"
+            + "                    return False\n"
+            + "                self._audit_repo.write(\n"
+            + "                    actor=ACTOR_SYSTEM,\n"
+            + "                    action=\"cron.run_blocked\",\n"
+            + "                    target=self._cron_id,\n"
+            + "                    payload=err,\n"
+            + "                )\n"
+            + "                if raise_on_error:\n"
+            + "                    raise\n"
+            + "                return True\n",
+            1,
+        )
+    if "budget_lease=budget_lease," not in source:
+        cmd_anchor = "                    script_path=self._script_path,\n                )\n            )\n"
+        if cmd_anchor not in source:
+            raise RuntimeError("cron job delivery command anchor not found")
+        source = source.replace(
+            cmd_anchor,
+            "                    script_path=self._script_path,\n"
+            "                    budget_lease=budget_lease,\n"
+            "                )\n            )\n",
+            1,
+        )
+    if "budget_lease.finish(failed=True)" not in source:
+        fail_anchor = (
+            "        except Exception as exc:\n"
+            "            from octop.infra.gateway.session_execution import CronRunCancelled\n"
+        )
+        if fail_anchor not in source:
+            raise RuntimeError("cron job exception anchor not found")
+        source = source.replace(
+            fail_anchor,
+            fail_anchor
+            + "            if budget_lease is not None:\n"
+            + "                budget_lease.finish(failed=True)\n",
+            1,
+        )
+    if "budget_lease.finish(failed=False)" not in source:
+        ok_anchor = (
+            "        recorded_ok = self._record(\n"
+            "            ts,\n"
+            "            \"ok\",\n"
+            "            None,\n"
+            "            lease_token=lease_token,\n"
+            "            disable_after=disable_after,\n"
+            "        )\n"
+        )
+        if ok_anchor not in source:
+            raise RuntimeError("cron job success anchor not found")
+        source = source.replace(
+            ok_anchor,
+            ok_anchor
+            + "        if budget_lease is not None:\n"
+            + "            budget_lease.finish(failed=False)\n",
+            1,
+        )
+    record_anchor = '''\
+        if lease_token is None:
+            self._cron_repo.set_run_status(self._cron_id, ts=ts, status=status, error=error)
+            if disable_after:
+                self._cron_repo.update(self._cron_id, enabled=False)
+            return True
+        return self._cron_repo.finish_run(
+            self._cron_id,
+            token=lease_token,
+            ts=ts,
+            status=status,
+            error=error,
+            disable=disable_after,
+        )
+'''
+    record_new = '''\
+        if lease_token is None:
+            self._cron_repo.set_run_status(self._cron_id, ts=ts, status=status, error=error)
+            if disable_after:
+                self._cron_repo.update(self._cron_id, enabled=False)
+            self.record_run(status=status, error=error)
+            return True
+        recorded = self._cron_repo.finish_run(
+            self._cron_id,
+            token=lease_token,
+            ts=ts,
+            status=status,
+            error=error,
+            disable=disable_after,
+        )
+        if recorded:
+            self.record_run(status=status, error=error)
+        return recorded
+'''
+    if record_anchor in source:
+        source = source.replace(record_anchor, record_new, 1)
+    return source
+
+
 def patch_cron_delivery_source(source: str) -> str:
+    if "async def _bind_latest_thread(" in source and "async def deliver(" in source:
+        return _patch_cron_delivery_103(source)
     if "budget_lease: Any | None = None" not in source:
         anchor = "    mcp_servers: tuple[str, ...]\n"
         if anchor not in source:
@@ -875,69 +1211,219 @@ def patch_cron_delivery_source(source: str) -> str:
     return source
 
 
+def _patch_cron_delivery_103(source: str) -> str:
+    if "budget_lease: Any | None = None" not in source:
+        anchor = "    script_path: str | None = None\n"
+        if anchor not in source:
+            raise RuntimeError("cron delivery 1.0.3 command anchor not found")
+        source = source.replace(
+            anchor,
+            anchor + "    budget_lease: Any | None = None\n",
+            1,
+        )
+    if "command.budget_lease.observe" not in source:
+        anchor = (
+            "                        tracker.observe(chunk)\n"
+            "                        usage.observe(chunk)\n"
+            "                        if traj is not None:\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("cron delivery 1.0.3 stream anchor not found")
+        source = source.replace(
+            anchor,
+            "                        tracker.observe(chunk)\n"
+            "                        usage.observe(chunk)\n"
+            "                        if command.budget_lease is not None:\n"
+            "                            command.budget_lease.observe(usage.usage)\n"
+            "                        if traj is not None:\n",
+            1,
+        )
+    if "trace_id=(command.budget_lease.trace_id" not in source:
+        anchor = (
+            "                usage=usage.usage,\n"
+            '                source="cron",\n'
+            "                model_ref=str(resolved_ref) if resolved_ref else None,\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("cron delivery 1.0.3 usage anchor not found")
+        source = source.replace(
+            anchor,
+            "                usage=usage.usage,\n"
+            '                source="cron",\n'
+            "                trace_id=(command.budget_lease.trace_id\n"
+            "                          if command.budget_lease is not None else None),\n"
+            "                model_ref=str(resolved_ref) if resolved_ref else None,\n",
+            1,
+        )
+    return source
+
+
+def patch_cron_live_run_source(source: str) -> str:
+    if "command.budget_lease.observe" not in source:
+        anchor = (
+            "                            tracker.observe(chunk)\n"
+            "                            usage.observe(chunk)\n"
+            "                            if traj is not None:\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("cron live_run stream anchor not found")
+        source = source.replace(
+            anchor,
+            "                            tracker.observe(chunk)\n"
+            "                            usage.observe(chunk)\n"
+            "                            if command.budget_lease is not None:\n"
+            "                                command.budget_lease.observe(usage.usage)\n"
+            "                            if traj is not None:\n",
+            1,
+        )
+    if "trace_id=(command.budget_lease.trace_id" not in source:
+        anchor = (
+            "            usage=usage.usage,\n"
+            '            source="cron",\n'
+            "            model_ref=str(resolved_ref) if resolved_ref else None,\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("cron live_run usage anchor not found")
+        source = source.replace(
+            anchor,
+            "            usage=usage.usage,\n"
+            '            source="cron",\n'
+            "            trace_id=(command.budget_lease.trace_id\n"
+            "                      if command.budget_lease is not None else None),\n"
+            "            model_ref=str(resolved_ref) if resolved_ref else None,\n",
+            1,
+        )
+    return source
+
+
 def patch_usage_repo_source(source: str) -> str:
     if "trace_id: str | None = None" in source and "trace_id, task_id, run_id" in source:
         return source
-    source = source.replace(
-        '        source: str = "chat",\n'
-        "        ts: int | None = None,\n",
-        '        source: str = "chat",\n'
-        "        trace_id: str | None = None,\n"
-        "        task_id: str | None = None,\n"
-        "        run_id: str | None = None,\n"
-        "        ts: int | None = None,\n",
-        1,
-    )
-    source = source.replace(
-        "                    output_tokens, reasoning_tokens, total_tokens, model_calls, source\n"
-        "                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n",
-        "                    output_tokens, reasoning_tokens, total_tokens, model_calls, source,\n"
-        "                    trace_id, task_id, run_id\n"
-        "                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n",
-        1,
-    )
-    source = source.replace(
-        "                    int(model_calls),\n"
-        "                    source,\n"
-        "                ),\n",
-        "                    int(model_calls),\n"
-        "                    source,\n"
-        "                    trace_id,\n"
-        "                    task_id,\n"
-        "                    run_id,\n"
-        "                ),\n",
-        1,
-    )
+    if "trace_id: str | None = None" not in source:
+        signature_anchor = '        source: str = "chat",\n'
+        if signature_anchor not in source:
+            raise RuntimeError("usage repo signature anchor not found")
+        source = source.replace(
+            signature_anchor,
+            '        source: str = "chat",\n'
+            "        trace_id: str | None = None,\n"
+            "        task_id: str | None = None,\n"
+            "        run_id: str | None = None,\n",
+            1,
+        )
+    if "trace_id, task_id, run_id" not in source:
+        old_102 = (
+            "                    output_tokens, reasoning_tokens, total_tokens, model_calls, source\n"
+            "                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n"
+        )
+        new_102 = (
+            "                    output_tokens, reasoning_tokens, total_tokens, model_calls, source,\n"
+            "                    trace_id, task_id, run_id\n"
+            "                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n"
+        )
+        old_103 = (
+            "                    agent_name, username, turn_id, outcome_json\n"
+            "                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n"
+        )
+        new_103 = (
+            "                    agent_name, username, turn_id, outcome_json,\n"
+            "                    trace_id, task_id, run_id\n"
+            "                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n"
+        )
+        if old_102 in source:
+            source = source.replace(old_102, new_102, 1)
+        elif old_103 in source:
+            source = source.replace(old_103, new_103, 1)
+        else:
+            raise RuntimeError("usage repo insert anchor not found")
+    if "                    trace_id,\n" not in source:
+        old_tuple_102 = (
+            "                    int(model_calls),\n"
+            "                    source,\n"
+            "                ),\n"
+        )
+        new_tuple_102 = (
+            "                    int(model_calls),\n"
+            "                    source,\n"
+            "                    trace_id,\n"
+            "                    task_id,\n"
+            "                    run_id,\n"
+            "                ),\n"
+        )
+        old_tuple_103 = (
+            "                    turn_id,\n"
+            "                    outcome_json,\n"
+            "                ),\n"
+        )
+        new_tuple_103 = (
+            "                    turn_id,\n"
+            "                    outcome_json,\n"
+            "                    trace_id,\n"
+            "                    task_id,\n"
+            "                    run_id,\n"
+            "                ),\n"
+        )
+        if old_tuple_102 in source:
+            source = source.replace(old_tuple_102, new_tuple_102, 1)
+        elif old_tuple_103 in source:
+            source = source.replace(old_tuple_103, new_tuple_103, 1)
+        else:
+            raise RuntimeError("usage repo values anchor not found")
     return source
 
 
 def patch_usage_record_source(source: str) -> str:
     if 'source: str = "chat",\n    trace_id: str | None = None,' not in source:
+        signature_anchor = '    source: str = "chat",\n'
+        if signature_anchor not in source:
+            raise RuntimeError("usage record signature anchor not found")
         source = source.replace(
-            '    source: str = "chat",\n) -> None:\n',
+            signature_anchor,
             '    source: str = "chat",\n'
             "    trace_id: str | None = None,\n"
             "    task_id: str | None = None,\n"
-            "    run_id: str | None = None,\n"
-            ") -> None:\n",
+            "    run_id: str | None = None,\n",
             1,
         )
-        source = source.replace(
-            "            model_calls=max(1, _token_int(usage.get(\"model_calls\"))),\n"
+    if "trace_id=trace_id," not in source and '"trace_id": trace_id,' not in source:
+        old_102 = (
+            '            model_calls=max(1, _token_int(usage.get("model_calls"))),\n'
             "            source=source,\n"
-            "        )\n",
-            "            model_calls=max(1, _token_int(usage.get(\"model_calls\"))),\n"
+            "        )\n"
+        )
+        new_102 = (
+            '            model_calls=max(1, _token_int(usage.get("model_calls"))),\n'
             "            source=source,\n"
             "            trace_id=trace_id,\n"
             "            task_id=task_id,\n"
             "            run_id=run_id,\n"
-            "        )\n",
-            1,
+            "        )\n"
         )
+        old_103 = (
+            '            "model_calls": max(1, _token_int(usage.get("model_calls"))),\n'
+            '            "source": source,\n'
+            "        }\n"
+        )
+        new_103 = (
+            '            "model_calls": max(1, _token_int(usage.get("model_calls"))),\n'
+            '            "source": source,\n'
+            '            "trace_id": trace_id,\n'
+            '            "task_id": task_id,\n'
+            '            "run_id": run_id,\n'
+            "        }\n"
+        )
+        if old_102 in source:
+            source = source.replace(old_102, new_102, 1)
+        elif old_103 in source:
+            source = source.replace(old_103, new_103, 1)
+        else:
+            raise RuntimeError("usage record call anchor not found")
     return source
 
 
 def patch_proactive_scheduler_source(source: str) -> str:
+    if "urgent_only: bool = False" in source:
+        return source
     if "config=cfg" in source:
         return source
     old = "                await self._care_service.run(agent_id, target_session.session_key)\n"
@@ -956,6 +1442,8 @@ def patch_proactive_scheduler_source(source: str) -> str:
 
 
 def patch_proactive_service_source(source: str) -> str:
+    if "config: Any | None = None" in source and "urgent_only: bool = False" in source:
+        return source
     if "budget_gate: Any | None = None" not in source:
         source = source.replace(
             "        agent_manager: AgentManager,\n"
@@ -1130,6 +1618,8 @@ def patch_proactive_service_source(source: str) -> str:
 
 
 def patch_server_source(source: str) -> str:
+    if "router_budget = RouterBudgetGate(" in source:
+        return source
     if "RouterBudgetGate(" not in source:
         anchor = (
             "        from octop.infra.cron.delivery import CronDeliveryService  # noqa: PLC0415\n"
@@ -1142,7 +1632,37 @@ def patch_server_source(source: str) -> str:
             + "        from octop.infra.conversation.budget import RouterBudgetGate  # noqa: PLC0415\n",
             1,
         )
-        old = """\
+    old_103 = """\
+        care_service = ProactiveCareService(
+            gateway=gateway,
+            care_push_repo=self.services.repos.care_push_repo,
+            agent_manager=registry,
+            thread_message_repo=self.services.repos.thread_message_repo,
+            usage_repo=self.services.repos.usage_repo,
+            timezone=config.default_timezone,
+        )
+"""
+    new_103 = """\
+        router_budget = RouterBudgetGate(
+            self.services.db,
+            self.services.settings_repo,
+            timezone_name=config.default_timezone,
+        )
+        care_service = ProactiveCareService(
+            gateway=gateway,
+            care_push_repo=self.services.repos.care_push_repo,
+            agent_manager=registry,
+            thread_message_repo=self.services.repos.thread_message_repo,
+            usage_repo=self.services.repos.usage_repo,
+            timezone=config.default_timezone,
+            budget_gate=router_budget,
+        )
+"""
+    if old_103 in source:
+        return source.replace(old_103, new_103, 1)
+    if "thread_message_repo=self.services.repos.thread_message_repo" in source:
+        raise RuntimeError("server proactive service anchor not found")
+    old = """\
         care_service = ProactiveCareService(
             gateway=gateway,
             care_push_repo=self.services.repos.care_push_repo,
@@ -1150,7 +1670,7 @@ def patch_server_source(source: str) -> str:
             timezone=config.default_timezone,
         )
 """
-        new = """\
+    new = """\
         router_budget = RouterBudgetGate(
             self.services.db,
             self.services.settings_repo,
@@ -1165,9 +1685,9 @@ def patch_server_source(source: str) -> str:
             usage_repo=self.services.repos.usage_repo,
         )
 """
-        if old not in source:
-            raise RuntimeError("server proactive service anchor not found")
-        source = source.replace(old, new, 1)
+    if old not in source:
+        raise RuntimeError("server proactive service anchor not found")
+    source = source.replace(old, new, 1)
     return source
 
 
@@ -1186,6 +1706,7 @@ def main() -> None:
     cron_manager_path = site / "infra/cron/manager.py"
     cron_job_path = site / "infra/cron/job.py"
     cron_delivery_path = site / "infra/cron/delivery.py"
+    cron_live_run_path = site / "infra/cron/live_run.py"
     cron_repo_path = site / "infra/db/repos/cron.py"
     usage_repo_path = site / "infra/db/repos/usage.py"
     usage_record_path = site / "infra/gateway/process/usage_record.py"
@@ -1220,6 +1741,10 @@ def main() -> None:
         ),
         server_path: patch_server_source(server_path.read_text(encoding="utf-8")),
     }
+    if cron_live_run_path.exists():
+        source_updates[cron_live_run_path] = patch_cron_live_run_source(
+            cron_live_run_path.read_text(encoding="utf-8")
+        )
 
     service_target = site / "infra/conversation/service.py"
     context_target = site / "infra/conversation/context.py"
