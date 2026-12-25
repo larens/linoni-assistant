@@ -192,6 +192,10 @@ apply_patch_pack() {
     cd "$patch_copy"
     export OCTOP_SITE_PACKAGES="$site"
     export OCTOP_BACKUPS_DIR="$release/patch-backups"
+    export OCTOP_OPS_DIR="$release/ops"
+    export OCTOP_STATE_DIR="$release/state"
+    export OCTOP_SYSTEMD_DIR="$release/systemd"
+    export OCTOP_JOURNALD_DIR="$release/journald.conf.d"
     export OCTOP_XIAOMI_HEALTH_DIR="$release/xiaomi-health"
     export OCTOP_INSTALL_SYSTEMD=0
     "$release/venv/bin/python" install_patch.py

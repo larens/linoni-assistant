@@ -79,15 +79,16 @@ or production database:
    Router main-conversation/tasks/team-roster endpoints, worker status, and the
    managed-update guard.
 
-The patch pack also installs `/opt/octop/ops/memory_safe_switch.py` and enables
-the half-hour `octop-memory-health.timer`. System backups snapshot every
-workspace `memory.sqlite` through SQLite's online backup API instead of copying
-its WAL/SHM sidecars.
+During staging, patch-pack operations scripts and their state stay inside the
+candidate release directory; only promotion refreshes live `/opt/octop/ops`.
+System backups snapshot every workspace `memory.sqlite` through SQLite's
+online backup API instead of copying its WAL/SHM sidecars.
 
-Promotion also refreshes `/opt/octop/ops`, enables
-`octop-storage-maintenance.timer`, and prunes releases beyond the newest four
-(`current` and `previous` are always retained). The daily maintenance job caps
-the systemd journal at 512M. Run it manually with:
+Promotion refreshes `/opt/octop/ops`, enables the half-hour
+`octop-memory-health.timer` and daily `octop-storage-maintenance.timer`, and
+prunes releases beyond the newest four (`current` and `previous` are always
+retained). The daily maintenance job caps the systemd journal at 512M. Run it
+manually with:
 
 ```bash
 octop-bluegreen prune

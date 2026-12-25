@@ -6,8 +6,11 @@ import os
 import shutil
 from pathlib import Path
 
-TARGET = Path(os.environ.get("OCTOP_OPS_DIR", "/opt/octop/ops"))
+ROOT = Path(os.environ.get("OCTOP_HOME", "/opt/octop"))
+TARGET = Path(os.environ.get("OCTOP_OPS_DIR", str(ROOT / "ops")))
 SYSTEMD = Path(os.environ.get("OCTOP_SYSTEMD_DIR", "/etc/systemd/system"))
+STATE_ROOT = Path(os.environ.get("OCTOP_STATE_DIR", str(ROOT / "state")))
+JOURNALD = Path(os.environ.get("OCTOP_JOURNALD_DIR", "/etc/systemd/journald.conf.d"))
 OPS_SCRIPTS = (
     "memory_health_check.py",
     "memory_safe_repair.py",
@@ -36,7 +39,7 @@ def main() -> None:
         os.chown(destination, 0, 0)
         destination.chmod(0o755)
 
-    service = """[Unit]
+    service = f"""[Unit]
 Description=Octop memory SQLite health check
 After=octop.service
 Wants=octop.service
@@ -47,7 +50,7 @@ User=root
 Group=root
 UMask=0077
 EnvironmentFile=-/etc/octop/memory-alert.env
-ExecStart=/opt/octop/venv/bin/python /opt/octop/ops/memory_health_check.py
+ExecStart={ROOT}/venv/bin/python {TARGET}/memory_health_check.py
 Nice=10
 TimeoutStartSec=5min
 NoNewPrivileges=true
@@ -59,8 +62,8 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-ReadOnlyPaths=/data/agent-workspace/.octop/workspaces /opt/octop/agents
-ReadWritePaths=/opt/octop/state/memory-health
+ReadOnlyPaths=/data/agent-workspace/.octop/workspaces {ROOT}/agents
+ReadWritePaths={STATE_ROOT}/memory-health
 """
     timer = """[Unit]
 Description=Run the Octop memory health check every 30 minutes
@@ -75,7 +78,7 @@ Unit=octop-memory-health.service
 [Install]
 WantedBy=timers.target
 """
-    storage_service = """[Unit]
+    storage_service = f"""[Unit]
 Description=Prune old Octop releases and bound journal disk usage
 After=octop.service
 Wants=octop.service
@@ -85,7 +88,7 @@ Type=oneshot
 User=root
 Group=root
 UMask=0077
-ExecStart=/opt/octop/venv/bin/python /opt/octop/ops/storage_maintenance.py --apply --release-keep=4 --journal-max-use=512M --tool-artifact-days=30 --history-days=90 --feed-days=90 --context-pack-days=90
+ExecStart={ROOT}/venv/bin/python {TARGET}/storage_maintenance.py --apply --release-keep=4 --journal-max-use=512M --tool-artifact-days=30 --history-days=90 --feed-days=90 --context-pack-days=90
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=10min
@@ -98,7 +101,7 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-ReadWritePaths=/opt/octop/releases /opt/octop/state/storage-maintenance /etc/systemd/journald.conf.d /data/agent-workspace /opt/octop/octop.db -/opt/octop/octop.db-wal -/opt/octop/octop.db-shm
+ReadWritePaths={ROOT}/releases {STATE_ROOT}/storage-maintenance {JOURNALD} /data/agent-workspace {ROOT}/octop.db -{ROOT}/octop.db-wal -{ROOT}/octop.db-shm
 """
     storage_timer = """[Unit]
 Description=Run Octop release and journal storage maintenance daily
@@ -113,13 +116,13 @@ Unit=octop-storage-maintenance.service
 [Install]
 WantedBy=timers.target
 """
-    state_dir = Path("/opt/octop/state/memory-health")
+    state_dir = STATE_ROOT / "memory-health"
     state_dir.mkdir(parents=True, exist_ok=True)
     state_dir.chmod(0o700)
-    storage_state_dir = Path("/opt/octop/state/storage-maintenance")
+    storage_state_dir = STATE_ROOT / "storage-maintenance"
     storage_state_dir.mkdir(parents=True, exist_ok=True)
     storage_state_dir.chmod(0o700)
-    Path("/etc/systemd/journald.conf.d").mkdir(parents=True, exist_ok=True)
+    JOURNALD.mkdir(parents=True, exist_ok=True)
     if os.environ.get("OCTOP_INSTALL_SYSTEMD", "1") == "1":
         SYSTEMD.mkdir(parents=True, exist_ok=True)
         (SYSTEMD / "octop-memory-health.service").write_text(service)
