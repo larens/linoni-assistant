@@ -123,6 +123,10 @@ class MiHealthCloudClient:
         )
         self.timeout = timeout
         self.max_pages = max_pages
+        self.c_user_id = ""
+        self.service_token = ""
+        self.ssecurity = ""
+        self.used_cached_session = False
         self._ssecurity = b""
         self._cookies = ""
         self._preauth_c_user_id = str(c_user_id or "")
@@ -150,19 +154,27 @@ class MiHealthCloudClient:
     def close(self) -> None:
         self._http.close()
 
-    def connect(self) -> None:
+    def connect(self, *, force: bool = False) -> None:
         if (
-            self._preauth_c_user_id
+            not force
+            and self._preauth_c_user_id
             and self._preauth_service_token
             and self._preauth_ssecurity
         ):
             self._ssecurity = base64.b64decode(self._preauth_ssecurity)
+            self.c_user_id = self._preauth_c_user_id
+            self.service_token = self._preauth_service_token
+            self.ssecurity = self._preauth_ssecurity
             self._cookies = (
                 f"cUserId={self._preauth_c_user_id}; "
                 f"serviceToken={self._preauth_service_token}; "
                 "locale=zh_cn"
             )
+            self.used_cached_session = True
             return
+        self._ssecurity = b""
+        self._cookies = ""
+        self.used_cached_session = False
         response = self._http.get(
             LOGIN_URL,
             params={"_json": "true", "sid": "miothealth"},
@@ -214,15 +226,38 @@ class MiHealthCloudClient:
                     break
         if not c_user_id:
             raise MiHealthAuthError("Xiaomi login did not return cUserId")
+        self.c_user_id = str(c_user_id)
+        self.service_token = service_token
+        self.ssecurity = security
+        self._preauth_c_user_id = self.c_user_id
+        self._preauth_service_token = self.service_token
+        self._preauth_ssecurity = self.ssecurity
         self._cookies = (
             f"cUserId={c_user_id}; "
             f"serviceToken={service_token}; "
             "locale=zh_cn"
         )
 
+    def session(self) -> dict[str, str]:
+        """Return the reusable login fields, if the client has them."""
+        if not (self.c_user_id and self.service_token and self.ssecurity):
+            return {}
+        return {
+            "c_user_id": self.c_user_id,
+            "service_token": self.service_token,
+            "ssecurity": self.ssecurity,
+        }
+
     def _request(self, api_path: str, payload: dict) -> dict:
         if not self._ssecurity or not self._cookies:
             self.connect()
+        try:
+            return self._post(api_path, payload)
+        except MiHealthAuthError:
+            self.connect(force=True)
+            return self._post(api_path, payload)
+
+    def _post(self, api_path: str, payload: dict) -> dict:
         form = {"data": json.dumps(payload, separators=(",", ":"))}
         nonce = _gen_nonce()
         signed_nonce = hashlib.sha256(self._ssecurity + nonce).digest()

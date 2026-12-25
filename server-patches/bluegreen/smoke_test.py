@@ -223,7 +223,7 @@ def run(base_url: str, credentials_path: Path) -> dict[str, Any]:
             base_url,
             f"/api/agents/{agent_id}/memory/diaries/list",
             token,
-            {"days": 7, "limit": 1, "refresh": False},
+            {"days": 1, "limit": 1, "refresh": False},
             timeout=180,
         ),
         "update": _expect_status(base_url, "/api/update/status", token),

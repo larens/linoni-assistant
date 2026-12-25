@@ -238,6 +238,7 @@ class XiaomiMultiBindingSyncTest(unittest.TestCase):
                 "MiHealthCloudClient",
                 "SqlitePool",
                 "_load_bindings",
+                "_sync_window_event",
                 "_sync_binding",
             )
         }
@@ -266,6 +267,16 @@ class XiaomiMultiBindingSyncTest(unittest.TestCase):
             )
         )
         sync.MiHealthCloudClient = _FakeCloudClient
+        sync._sync_window_event = lambda today, now: sync.EventDraft(
+            event_id=f"test-sync:{today.isoformat()}",
+            source_record_id=today.isoformat(),
+            event_type="health.sync_window",
+            occurred_at=int(now.timestamp() * 1000),
+            observed_at=int(now.timestamp() * 1000),
+            payload={},
+            title="Xiaomi sync",
+            summary="test",
+        )
 
     def tearDown(self) -> None:
         for name, value in self.originals.items():
@@ -291,6 +302,46 @@ class XiaomiMultiBindingSyncTest(unittest.TestCase):
         self.assertIn(("memory", "NEW001", 3), self.calls)
         self.assertIn(("last_sync", "xiaomi_health.last_sync:NEW001"), self.calls)
         self.assertNotIn(("cards", "18CCXQ", 2), self.calls)
+
+    def test_sync_persists_service_session_for_next_run(self) -> None:
+        class CachingClient(_FakeCloudClient):
+            def session(self) -> dict[str, str]:
+                return {
+                    "c_user_id": "c-user",
+                    "service_token": "service-token",
+                    "ssecurity": "security",
+                }
+
+        original_client = sync.MiHealthCloudClient
+        original_store = sync._store_credentials
+        stored: dict[str, object] = {}
+        try:
+            sync.MiHealthCloudClient = CachingClient
+            sync._store_credentials = (
+                lambda _pool, credentials, key=sync.CREDENTIALS_KEY: stored.update(
+                    {"key": key, **credentials}
+                )
+            )
+            sync._sync_binding(
+                object(),
+                key="xiaomi_health_cloud:NEW001",
+                credentials={
+                    "agent_id": "NEW001",
+                    "user_id": 3,
+                    "xiaomi_user_id": "friend",
+                    "pass_token": "friend-token",
+                },
+                force_full=True,
+                publish_cards=False,
+            )
+        finally:
+            sync.MiHealthCloudClient = original_client
+            sync._store_credentials = original_store
+
+        self.assertEqual("xiaomi_health_cloud:NEW001", stored["key"])
+        self.assertEqual("c-user", stored["c_user_id"])
+        self.assertEqual("service-token", stored["service_token"])
+        self.assertEqual("security", stored["ssecurity"])
 
     def test_one_expired_binding_does_not_block_other_users(self) -> None:
         class _ClosablePool:

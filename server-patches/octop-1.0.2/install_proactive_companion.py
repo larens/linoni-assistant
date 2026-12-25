@@ -17,6 +17,9 @@ FILES = {
     "service.py": "infra/proactive/service.py",
     "scheduler.py": "infra/proactive/scheduler.py",
     "interest_monitor_scheduler.py": "infra/interest_monitor_scheduler.py",
+    "backport/octop/infra/interest_monitor.py": "infra/interest_monitor.py",
+    "backport/octop/infra/today/automatic.py": "infra/today/automatic.py",
+    "backport/octop/infra/today/github_work.py": "infra/today/github_work.py",
     "proactive_care_config.py": "infra/db/repos/proactive_care_config.py",
     "care_push.py": "infra/db/repos/care_push.py",
     "proactive_care_router.py": "api/routers/proactive_care.py",
@@ -25,11 +28,17 @@ FILES = {
 _I18N_PROMPTS = {
     "zh": (
         "{soul_md}\n\n---\n\n今天是 {today}。\n\n"
-        "你是用户的长期个人助理。下面是今天可以考虑主动发起的素材。"
-        "请从中选出最有价值的一条或两条，写一段自然、具体、不说教的留言，不超过 220 字。\n\n"
+        "你是用户的长期个人助理，不是待办播报器。下面是今天可以考虑主动发起的素材。"
+        "请从中选出最有价值的一条，像熟人主动发来的一段话那样写留言，不超过 220 字。\n\n"
         "规则：\n"
+        "- 先写你为什么会在此时想起这件事，用素材里的具体细节连接，不要用“提醒你”“建议你尽快”的任务口吻。\n"
+        "- 可以只分享一个观察、一个念头或一个问题；不是每条都必须有行动项。\n"
+        "- 如果确实需要推进，只给一个具体的下一步，放在最后；对方现在不需要做什么时，不要硬塞建议。\n"
+        "- 语气自然、有判断，也可以有一点个人倾向；不要列清单，不要模板化问候。\n"
+        "- 结尾可以用一个轻量问题邀请对方回复，但不要连续追问。\n"
         "- 里程碑最重要；如果今天或临近，优先提醒，并给出具体准备建议。\n"
         "- 新闻只在确实与用户关注点相关时使用，用一句话说明为什么值得关注，并保留原文链接。\n"
+        "- 标记为“紧急”且证据强的新闻，开头直接给结论和影响，说明为什么现在就要知道。\n"
         "- 日记成长用来体现你记得上次协作、正在改进；不要复述整篇日记。\n"
         "- 生活关心要具体到事件，不要泛泛问候。\n"
         "- 不要编造素材里没有的事实，不要提“系统/候选/数据库”。\n"
@@ -37,14 +46,23 @@ _I18N_PROMPTS = {
     ),
     "en": (
         "{soul_md}\n\n---\n\nToday is {today}.\n\n"
-        "You are the user's long-running personal assistant. Below are candidate signals "
-        "for a proactive message. Pick the one or two most valuable and write a natural, "
-        "specific message in no more than 220 words.\n\n"
+        "You are the user's long-running personal assistant, not a task broadcaster. "
+        "Below are candidate signals for a proactive message. Pick the one most valuable "
+        "and write it like a note a thoughtful friend would send, in no more than 220 words.\n\n"
         "Rules:\n"
+        "- Start with why this came to mind now, grounded in a concrete detail from the material. "
+        "Avoid task language such as \"remind you\" or \"you should do this soon\".\n"
+        "- It is fine to share only one observation, thought, or question. Not every note needs an action.\n"
+        "- If something does need doing, give at most one concrete next step, at the end. "
+        "Do not force advice when no action is needed.\n"
+        "- Sound natural and opinionated, with a little personal lean. No bullets or template greetings.\n"
+        "- A light closing question is welcome, but do not stack follow-up questions.\n"
         "- Milestones matter most. If one is today or approaching, lead with a concrete "
         "preparation suggestion.\n"
         "- Use tracked news only when it is genuinely relevant; say why it matters and "
         "keep the source URL.\n"
+        "- For news marked urgent with strong evidence, lead with the conclusion and "
+        "impact, and say why it matters now.\n"
         "- Diary growth should show that you remember the last collaboration and are "
         "improving; do not recap the whole diary.\n"
         "- Life care must be about a concrete event, not a generic greeting.\n"
@@ -82,7 +100,14 @@ def _patch_i18n(site: Path, backup: Path) -> None:
 def _copy_migrations(site: Path, backup: Path) -> None:
     target = site / "octop/infra/db/migrations"
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("042_proactive_sources.sql", "042_proactive_sources.pg.sql"):
+    for name in (
+        "042_proactive_sources.sql",
+        "042_proactive_sources.pg.sql",
+        "043_interest_fetch_interval.sql",
+        "043_interest_fetch_interval.pg.sql",
+        "044_proactive_project_source.sql",
+        "044_proactive_project_source.pg.sql",
+    ):
         source = Path(__file__).with_name(name)
         if not source.exists():
             source = Path(__file__).with_name("migrations") / name
@@ -96,7 +121,14 @@ def _copy_migrations(site: Path, backup: Path) -> None:
 
 def _run_self_test(python: str) -> None:
     subprocess.run(
-        [python, "-m", "unittest", "-v", "test_proactive_sources"],
+        [
+            python,
+            "-m",
+            "unittest",
+            "-v",
+            "test_proactive_sources",
+            "test_github_work",
+        ],
         check=True,
         cwd=str(Path(__file__).parent),
     )
@@ -180,7 +212,7 @@ def install() -> None:
     backup.mkdir(parents=True, exist_ok=True)
 
     for source_name, target_name in FILES.items():
-        source = Path(__file__).with_name(source_name)
+        source = Path(__file__).parent / source_name
         target = octop / target_name
         _backup(target, backup)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -200,6 +232,8 @@ def install() -> None:
             str(octop / "infra/proactive/service.py"),
             str(octop / "infra/proactive/scheduler.py"),
             str(octop / "infra/interest_monitor_scheduler.py"),
+            str(octop / "infra/today/github_work.py"),
+            str(octop / "infra/today/automatic.py"),
             str(octop / "infra/server.py"),
             str(octop / "infra/db/repos/proactive_care_config.py"),
             str(octop / "infra/db/repos/care_push.py"),

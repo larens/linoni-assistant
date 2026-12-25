@@ -20,6 +20,10 @@ class CarePushRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
 
+    @property
+    def database(self) -> DatabasePool:
+        return self._db
+
     def insert(
         self,
         *,
@@ -151,6 +155,26 @@ class CarePushRepo:
                 "WHERE m.agent_id = ? AND m.user_id = ? AND m.enabled = 1 "
                 "AND e.observed_at >= ? "
                 "ORDER BY e.observed_at DESC LIMIT 20",
+                (agent_id, int(user_id), cutoff),
+            ).fetchall()
+        return [{key: row[key] for key in row.keys()} for row in rows]
+
+    def list_recent_project_cards(
+        self,
+        *,
+        agent_id: str,
+        user_id: int,
+        lookback_hours: int = 24,
+    ) -> list[dict[str, Any]]:
+        """Return the latest GitHub project pulse cards for proactive reminders."""
+        cutoff = int(time.time()) - max(1, lookback_hours) * 3600
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT card_id, title, summary, why_now, action_prompt, risk_level, "
+                "updated_at FROM today_cards "
+                "WHERE agent_id = ? AND user_id = ? AND kind = 'project' "
+                "AND lifecycle != 'dismissed' AND updated_at >= ? "
+                "ORDER BY updated_at DESC LIMIT 3",
                 (agent_id, int(user_id), cutoff),
             ).fetchall()
         return [{key: row[key] for key in row.keys()} for row in rows]

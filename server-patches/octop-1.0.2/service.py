@@ -31,6 +31,7 @@ from octop.infra.proactive.sources import (
     format_candidates_for_prompt,
     milestone_candidates,
     news_candidates,
+    project_candidates,
     select_candidates,
 )
 from octop.infra.utils.llm_text import ainvoke_text
@@ -82,6 +83,7 @@ def _source_config(config: Any) -> ProactiveSourceConfig:
         milestone_enabled=bool(getattr(config, "milestone_enabled", True)),
         news_enabled=bool(getattr(config, "news_enabled", True)),
         diary_enabled=bool(getattr(config, "diary_enabled", True)),
+        project_enabled=bool(getattr(config, "project_enabled", True)),
         milestone_lead_days=int(getattr(config, "milestone_lead_days", 7) or 7),
         news_lookback_hours=int(getattr(config, "news_lookback_hours", 72) or 72),
         diary_lookback_days=int(getattr(config, "diary_lookback_days", 3) or 3),
@@ -91,6 +93,9 @@ def _source_config(config: Any) -> ProactiveSourceConfig:
         ),
         news_cooldown_hours=int(getattr(config, "news_cooldown_hours", 12) or 12),
         diary_cooldown_hours=int(getattr(config, "diary_cooldown_hours", 48) or 48),
+        project_cooldown_hours=int(
+            getattr(config, "project_cooldown_hours", 6) or 6
+        ),
     )
 
 
@@ -225,6 +230,47 @@ class ProactiveCareService:
                 )
             )
 
+        if config.project_enabled and int(user_id or 0) > 0:
+            db = getattr(self._care_push_repo, "database", None)
+            if db is not None:
+                try:
+                    from octop.infra.today.automatic import (  # noqa: PLC0415
+                        refresh_automatic_today_cards,
+                    )
+
+                    await refresh_automatic_today_cards(
+                        db,
+                        agent_id=agent_id,
+                        user_id=int(user_id),
+                        now=int(now.timestamp()),
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "ProactiveCareService: project refresh unavailable agent=%s: %s",
+                        agent_id,
+                        exc,
+                    )
+            try:
+                project_rows = self._care_push_repo.list_recent_project_cards(
+                    agent_id=agent_id,
+                    user_id=int(user_id),
+                    lookback_hours=24,
+                )
+            except Exception as exc:
+                logger.debug(
+                    "ProactiveCareService: project cards unavailable agent=%s: %s",
+                    agent_id,
+                    exc,
+                )
+                project_rows = []
+            candidates.extend(
+                project_candidates(
+                    project_rows,
+                    now=now,
+                    lookback_hours=24,
+                )
+            )
+
         if config.diary_enabled and memory is not None:
             try:
                 digests = memory.list_digests(period_kind="daily", limit=12)
@@ -253,7 +299,9 @@ class ProactiveCareService:
         *,
         user_id: int | None = None,
         config: Any | None = None,
-    ) -> None:
+        urgent_only: bool = False,
+    ) -> bool:
+        """Run one proactive round. Returns whether a message was pushed."""
         logger.info(
             "ProactiveCareService: starting push agent=%s session=%s",
             agent_id,
@@ -269,7 +317,7 @@ class ProactiveCareService:
             logger.warning(
                 "ProactiveCareService: failed to get agent agent=%s: %s", agent_id, exc
             )
-            return
+            return False
 
         now = datetime.now(UTC)
         source_config = _source_config(config)
@@ -301,12 +349,18 @@ class ProactiveCareService:
             pushed_keys=pushed_keys,
             last_pushed=last_pushed,
             now=now,
+            urgent_only=urgent_only,
         )
         if not selected:
-            logger.info(
-                "ProactiveCareService: no eligible source this round agent=%s", agent_id
-            )
-            return
+            if urgent_only:
+                logger.debug(
+                    "ProactiveCareService: no urgent source agent=%s", agent_id
+                )
+            else:
+                logger.info(
+                    "ProactiveCareService: no eligible source this round agent=%s", agent_id
+                )
+            return False
         logger.info(
             "ProactiveCareService: selected %s agent=%s",
             [item.source_type for item in selected],
@@ -358,7 +412,7 @@ class ProactiveCareService:
                     agent_id,
                     exc,
                 )
-                return
+                return False
 
         model_ref = agent.config.pick_default_model_ref()
         try:
@@ -375,7 +429,7 @@ class ProactiveCareService:
                 logger.info(
                     "ProactiveCareService: model skipped this round agent=%s", agent_id
                 )
-                return
+                return False
             if len(message) > _MAX_MESSAGE_LEN:
                 message = message[:_MAX_MESSAGE_LEN].rstrip()
             logger.info(
@@ -390,7 +444,7 @@ class ProactiveCareService:
             logger.warning(
                 "ProactiveCareService: LLM call failed agent=%s: %s", agent_id, exc
             )
-            return
+            return False
 
         actual_tokens = estimated_input + estimate_tokens(message)
         if self._usage_repo is not None and int(user_id or 0) > 0:
@@ -426,7 +480,7 @@ class ProactiveCareService:
                 session_key,
                 exc,
             )
-            return
+            return False
         if budget_lease is not None:
             budget_lease.finish(actual_tokens=actual_tokens, failed=False)
 
@@ -465,4 +519,5 @@ class ProactiveCareService:
             session_key,
             [item.source_type for item in selected],
         )
+        return True
 

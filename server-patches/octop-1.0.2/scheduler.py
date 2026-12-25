@@ -16,7 +16,7 @@ import asyncio
 import logging
 import random
 from datetime import UTC, datetime, time, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 if TYPE_CHECKING:
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 from octop.infra.users.preferences import get_timezone_from_preferences_json
 
 _UTC_TZ_NAME = "UTC"
+_NO_MESSAGE_RETRY_MINUTES = 15
+_URGENT_POLL_SECONDS = 15 * 60
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,32 @@ def is_in_active_hours(
     end_t = _parse_hhmm(active_hours_end)
     current_t = now.time().replace(second=0, microsecond=0)
     return start_t <= current_t < end_t
+
+
+def pick_target_session(sessions: list[Any]) -> Any:
+    """Prefer the owner's main dashboard chat over cron/background sessions.
+
+    Proactive messages used to fall into whichever session ran most recently.
+    After the morning cron job that was often a hidden cron thread, so the
+    message never showed up in the conversation the user actually reads.
+    """
+    for session in sessions:
+        if (
+            session.channel_type == "dashboard"
+            and session.chat_type == "dm"
+            and str(session.channel_subject_id) == str(session.user_id)
+        ):
+            return session
+    for session in sessions:
+        if session.channel_id and session.channel_type not in {
+            "dashboard",
+            "cron",
+            "cli",
+            "mcp",
+            "worker",
+        }:
+            return session
+    return sessions[0]
 
 
 def _resolve_timezone(timezone_name: str) -> ZoneInfo:
@@ -277,6 +305,7 @@ class ProactiveCareScheduler:
         After each push completes, immediately compute the next trigger time and wait.
         """
         logger.info("ProactiveCareScheduler: agent=%s scheduler loop started", agent_id)
+        next_trigger: datetime | None = None
         while True:
             cfg = self._config_repo.get(agent_id)
             if not cfg.enabled:
@@ -289,15 +318,15 @@ class ProactiveCareScheduler:
             now = datetime.now(UTC)
             timezone_name = self._resolve_tz_for_agent(agent_id)
 
-            # Compute the next trigger time
-            next_trigger = compute_next_trigger(
-                now=now,
-                active_hours_start=cfg.active_hours_start,
-                active_hours_end=cfg.active_hours_end,
-                min_interval_hours=cfg.min_interval_hours,
-                max_interval_hours=cfg.max_interval_hours,
-                timezone_name=timezone_name,
-            )
+            if next_trigger is None:
+                next_trigger = compute_next_trigger(
+                    now=now,
+                    active_hours_start=cfg.active_hours_start,
+                    active_hours_end=cfg.active_hours_end,
+                    min_interval_hours=cfg.min_interval_hours,
+                    max_interval_hours=cfg.max_interval_hours,
+                    timezone_name=timezone_name,
+                )
 
             wait_seconds = (next_trigger - now).total_seconds()
             logger.info(
@@ -309,8 +338,9 @@ class ProactiveCareScheduler:
                 wait_seconds,
             )
 
-            # Wait until the next trigger time
-            # Anti-busy-loop guard: if the interval is too short (< 60s), force a 60s wait to avoid CPU spinning
+            # Wait until the next trigger time, checking only urgent signals in
+            # between. Normal batches keep their random interval; a fresh,
+            # well-evidenced urgent item can still go out within 15 minutes.
             _MIN_SLEEP_SECONDS = 60
             if wait_seconds < _MIN_SLEEP_SECONDS:
                 logger.warning(
@@ -320,8 +350,17 @@ class ProactiveCareScheduler:
                     wait_seconds,
                     _MIN_SLEEP_SECONDS,
                 )
-                wait_seconds = _MIN_SLEEP_SECONDS
-            await asyncio.sleep(wait_seconds)
+                next_trigger = now + timedelta(seconds=_MIN_SLEEP_SECONDS)
+            while True:
+                now = datetime.now(UTC)
+                remaining = (next_trigger - now).total_seconds()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(remaining, _URGENT_POLL_SECONDS))
+                now = datetime.now(UTC)
+                if (next_trigger - now).total_seconds() <= 1:
+                    break
+                await self._check_urgent(agent_id, cfg, timezone_name)
 
             # Re-check the enabled state (the agent may have been disabled during the wait)
             cfg = self._config_repo.get(agent_id)
@@ -344,26 +383,25 @@ class ProactiveCareScheduler:
                     "ProactiveCareScheduler: agent=%s current time outside active hours, skipping this push",
                     agent_id,
                 )
+                next_trigger = None
                 continue  # go straight to the next loop iteration and recompute the next trigger
 
             # Get the agent's active session
-            sessions = self._session_repo.list_by_agent(agent_id, limit=10)
+            sessions = self._session_repo.list_by_agent(agent_id, limit=20)
             if not sessions:
                 logger.info(
                     "ProactiveCareScheduler: agent=%s has no active session, skipping this push",
                     agent_id,
                 )
+                next_trigger = None
                 continue
 
-            # Prefer an IM session (non-empty channel_id), otherwise pick the most recently active session
-            target_session = next(
-                (s for s in sessions if s.channel_id),
-                sessions[0],
-            )
+            target_session = pick_target_session(sessions)
 
             # Perform the push
+            sent = False
             try:
-                await self._care_service.run(
+                sent = await self._care_service.run(
                     agent_id,
                     target_session.session_key,
                     user_id=target_session.user_id,
@@ -376,7 +414,58 @@ class ProactiveCareScheduler:
                     exc,
                     exc_info=exc,
                 )
-            # Regardless of success or failure, continue to the next scheduling round
+
+            now = datetime.now(UTC)
+            retry = now + timedelta(minutes=_NO_MESSAGE_RETRY_MINUTES)
+            if not sent and is_in_active_hours(
+                retry,
+                active_hours_start=cfg.active_hours_start,
+                active_hours_end=cfg.active_hours_end,
+                timezone_name=timezone_name,
+            ):
+                # Nothing worth sending this time. Look again soon so a news
+                # item or diary update that lands later today is not missed
+                # until the next long interval.
+                next_trigger = retry
+            else:
+                next_trigger = None
+
+    async def _check_urgent(
+        self,
+        agent_id: str,
+        cfg: Any,
+        timezone_name: str,
+    ) -> None:
+        now = datetime.now(UTC)
+        if not is_in_active_hours(
+            now,
+            active_hours_start=cfg.active_hours_start,
+            active_hours_end=cfg.active_hours_end,
+            timezone_name=timezone_name,
+        ):
+            return
+        sessions = self._session_repo.list_by_agent(agent_id, limit=20)
+        if not sessions:
+            return
+        target_session = pick_target_session(sessions)
+        try:
+            sent = await self._care_service.run(
+                agent_id,
+                target_session.session_key,
+                user_id=target_session.user_id,
+                config=cfg,
+                urgent_only=True,
+            )
+            if sent:
+                logger.info(
+                    "ProactiveCareScheduler: agent=%s urgent push sent", agent_id
+                )
+        except Exception as exc:
+            logger.warning(
+                "ProactiveCareScheduler: agent=%s urgent check error: %s",
+                agent_id,
+                exc,
+            )
 
     def _resolve_tz_for_agent(self, agent_id: str) -> str:
         if self._agent_repo is None or self._user_repo is None:

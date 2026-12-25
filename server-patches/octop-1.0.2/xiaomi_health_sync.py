@@ -703,6 +703,27 @@ def _store_credentials(
             )
 
 
+def _persist_client_session(
+    pool: SqlitePool,
+    key: str,
+    credentials: dict[str, Any],
+    client: MiHealthCloudClient,
+) -> None:
+    """Persist rotated passToken and reusable service-token session fields."""
+    changed = False
+    if client.pass_token != credentials.get("pass_token"):
+        credentials["pass_token"] = client.pass_token
+        changed = True
+    session = client.session() if hasattr(client, "session") else {}
+    for field in ("c_user_id", "service_token", "ssecurity"):
+        value = str(session.get(field) or "")
+        if value and credentials.get(field) != value:
+            credentials[field] = value
+            changed = True
+    if changed:
+        _store_credentials(pool, credentials, key=key)
+
+
 def _read_last_sync(pool: SqlitePool, key: str = LAST_SYNC_KEY) -> datetime | None:
     with pool.connect() as conn:
         row = conn.execute(
@@ -874,9 +895,10 @@ def _sync_binding(
         sync_window = _sync_window_event(now.date(), now)
         if sync_window is not None:
             drafts.append(sync_window)
-        if client.pass_token != credentials["pass_token"]:
-            credentials["pass_token"] = client.pass_token
-            _store_credentials(pool, credentials, key=key)
+        _persist_client_session(pool, key, credentials, client)
+        session_mode = (
+            "cached" if getattr(client, "used_cached_session", False) else "login"
+        )
 
     by_type: dict[str, int] = defaultdict(int)
     for draft in drafts:
@@ -905,11 +927,12 @@ def _sync_binding(
         LOG.warning("health trend memory update failed", exc_info=True)
     _write_last_sync(pool, now, key=_last_sync_key(agent_id))
     LOG.info(
-        "synced=%d full=%s agent=%s user=%s event_types=%s",
+        "synced=%d full=%s agent=%s user=%s session=%s event_types=%s",
         upserted,
         full,
         agent_id,
         octop_user_id,
+        session_mode,
         dict(sorted(by_type.items())),
     )
     return {"upserted": upserted, **by_type}

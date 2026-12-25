@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,6 +19,11 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.today.cron_cards import cron_result_has_new_information, has_cron_card_kind
+from octop.infra.today.recommendations import has_usable_news_cron_card
+from octop.infra.today.github_work import (
+    compute_project_pulse,
+    fetch_github_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +32,7 @@ _CONVERSATION_WINDOW_SECONDS = 2 * 24 * 60 * 60
 _MAX_CONVERSATIONS = 3
 _MAX_MAIL = 8
 _MAX_NEWS = 8
-_DEFAULT_NEWS_QUERIES = ("AI Agent", "云计算 数据库", "网络安全")
+_DEFAULT_NEWS_QUERIES = ("AI Agent 工具", "FinOps 云成本", "产品经理 AI")
 _LOW_VALUE_MAIL = re.compile(
     r"(newsletter|promotion|promo|marketing|1[- ]for[- ]1|payday|discount|"
     r"sale|coupon|unsubscribe|优惠|促销|限时|折扣|广告)",
@@ -244,6 +250,66 @@ def _connector_credentials(
     return decrypt_credentials(SecretRepo(db), row.credential_blob)
 
 
+def _github_token(db: DatabasePool, *, user_id: int) -> str:
+    creds = _connector_credentials(db, user_id=user_id, kind="github")
+    if creds is not None:
+        token = str(creds.get("token") or "").strip()
+        if token:
+            return token
+    return (
+        os.environ.get("OCTOP_GITHUB_TOKEN")
+        or os.environ.get("GITHUB_TOKEN")
+        or ""
+    ).strip()
+
+
+async def _load_github(
+    db: DatabasePool,
+    *,
+    user_id: int,
+    now: int,
+) -> _SourceResult:
+    token = _github_token(db, user_id=user_id)
+    if not token:
+        return _SourceResult(cards=(), loaded=False)
+    try:
+        snapshot = await fetch_github_snapshot(token, now=now)
+    except Exception:
+        logger.warning("Today GitHub refresh failed; preserving other sources")
+        return _SourceResult(cards=(), loaded=False)
+    if snapshot is None:
+        return _SourceResult(cards=(), loaded=False)
+    pulse = compute_project_pulse(snapshot, now=now)
+    if pulse is None:
+        return _SourceResult(cards=(), loaded=True)
+    evidence = tuple(
+        _Evidence(
+            source_type="github",
+            source_record_id=item.source_record_id,
+            event_type="github.project_activity",
+            occurred_at=item.occurred_at,
+            privacy_class="private_user_content",
+            title=item.title,
+            excerpt=item.excerpt,
+            url=item.url,
+        )
+        for item in pulse.evidence
+    )
+    card = _Card(
+        dedupe_key=f"auto:project:{_today_key(now)}",
+        kind="project",
+        title=pulse.title,
+        summary=pulse.summary,
+        why_now=pulse.why_now,
+        action_prompt=pulse.action_prompt,
+        occurred_at=pulse.occurred_at,
+        evidence=evidence,
+        risk_level="A2",
+        confidence=0.9,
+    )
+    return _SourceResult(cards=(card,), loaded=True)
+
+
 async def _load_mail(db: DatabasePool, *, user_id: int, now: int) -> _SourceResult:
     creds = _connector_credentials(db, user_id=user_id, kind="qq-mail")
     if creds is None:
@@ -368,62 +434,101 @@ async def _load_news(
     if not any(groups):
         return _SourceResult(cards=(), loaded=False)
 
-    evidence: list[_Evidence] = []
+    def news_evidence(item: dict[str, Any]) -> _Evidence | None:
+        title = _compact(item.get("title"), 160)
+        url = _compact(item.get("url"), 2000)
+        if not title or not url.startswith(("http://", "https://")):
+            return None
+        occurred_at = _timestamp_ms(item.get("timestamp"), fallback=now) // 1000
+        source = _compact(item.get("source"), 80)
+        abstract = _compact(item.get("abstract"), 260)
+        excerpt = _compact(
+            f"{source} · {abstract}" if source and abstract else abstract or source,
+            280,
+        )
+        return _Evidence(
+            source_type="web_search",
+            source_record_id=_compact(item.get("id") or url, 500),
+            event_type="news.search_result",
+            occurred_at=occurred_at,
+            privacy_class="public_web",
+            title=title,
+            excerpt=excerpt,
+            url=url,
+            image_url=_compact(item.get("image") or item.get("imageUrl"), 2000),
+        )
+
+    highlights: list[tuple[str, _Evidence]] = []
+    overflow: list[_Evidence] = []
     seen: set[str] = set()
-    newest = 0
-    for items in groups:
+    for query, items in zip(queries, groups, strict=True):
+        has_highlight = False
         for item in items:
-            title = _compact(item.get("title"), 160)
-            url = _compact(item.get("url"), 2000)
-            if not title or not url.startswith(("http://", "https://")):
+            evidence = news_evidence(item)
+            if evidence is None:
                 continue
-            identity = url or re.sub(r"\W+", "", title.lower())
+            identity = evidence.url or ""
             if identity in seen:
                 continue
             seen.add(identity)
-            occurred_at = _timestamp_ms(item.get("timestamp"), fallback=now) // 1000
-            newest = max(newest, occurred_at)
-            source = _compact(item.get("source"), 80)
-            abstract = _compact(item.get("abstract"), 260)
-            evidence.append(
-                _Evidence(
-                    source_type="web_search",
-                    source_record_id=_compact(item.get("id") or url, 500),
-                    event_type="news.search_result",
-                    occurred_at=occurred_at,
-                    privacy_class="public_web",
-                    title=title,
-                    excerpt=_compact(
-                        f"{source} · {abstract}" if source and abstract else abstract or source,
-                        280,
-                    ),
-                    url=url,
-                    image_url=_compact(item.get("image") or item.get("imageUrl"), 2000),
-                )
-            )
-            if len(evidence) >= _MAX_NEWS:
-                break
-        if len(evidence) >= _MAX_NEWS:
-            break
+            if has_highlight:
+                overflow.append(evidence)
+            else:
+                highlights.append((query, evidence))
+                has_highlight = True
 
-    if not evidence:
+    cards: list[_Card] = []
+    for query, evidence in highlights:
+        title = evidence.title or "关注领域更新"
+        url = evidence.url or ""
+        cards.append(
+            _Card(
+                dedupe_key="auto:news:"
+                + hashlib.sha256(url.encode()).hexdigest()[:20],
+                kind="news",
+                title=title,
+                summary=evidence.excerpt or "原文已保留。",
+                why_now=(
+                    f"我把这条挑出来，是因为它落在你关注的「{query}」里，"
+                    "而且是本轮搜索结果中最值得先看的一条。"
+                ),
+                action_prompt=(
+                    f"请分析「{title}」这条更新：真正的新变化是什么、"
+                    "和我的长期关注方向有什么关系、接下来一周值不值得继续跟进。"
+                    f"原文：{url}"
+                ),
+                occurred_at=evidence.occurred_at or now,
+                evidence=(evidence,),
+                confidence=0.82,
+            )
+        )
+
+    digest_evidence = tuple(overflow[: max(0, _MAX_NEWS - len(cards))])
+    if digest_evidence:
+        titles = "；".join(item.title or "未命名动态" for item in digest_evidence)
+        cards.append(
+            _Card(
+                dedupe_key=f"auto:news:digest:{_today_key(now)}",
+                kind="news",
+                title=f"另外 {len(digest_evidence)} 条关注动态",
+                summary="其余结果已合并到一张卡里，先看共同变化，不必逐条展开。",
+                why_now=(
+                    "这些结果也和你的关注方向有关，但优先级低于单独挑出的重点，"
+                    "合并浏览即可避免 Today 被新闻流淹没。"
+                ),
+                action_prompt=(
+                    "请把这批关注动态合并分析，找出真正共同的变化、重复报道和"
+                    f"只需要留意的部分：{titles}。保留各条原文链接，不要逐条写成待办。"
+                ),
+                occurred_at=max(item.occurred_at or now for item in digest_evidence),
+                evidence=digest_evidence,
+                confidence=0.76,
+            )
+        )
+
+    if not cards:
         return _SourceResult(cards=(), loaded=True)
-    topics = "、".join(queries)
-    card = _Card(
-        dedupe_key=f"auto:news:{_today_key(now)}",
-        kind="news",
-        title=f"关注领域有 {len(evidence)} 条新动态",
-        summary=f"已合并重复来源，覆盖 {topics}。",
-        why_now="这些结果与你的长期关注领域相关，适合集中浏览而不是逐条推送。",
-        action_prompt=(
-            f"请基于这张 Today 新闻卡，梳理 {topics} 今天最值得关注的 2-3 个变化。"
-            "合并重复报道，说明影响和后续观察点，并保留原始来源链接。"
-        ),
-        occurred_at=newest or now,
-        evidence=tuple(evidence),
-        confidence=0.82,
-    )
-    return _SourceResult(cards=(card,), loaded=True)
+    return _SourceResult(cards=tuple(cards), loaded=True)
 
 
 def _same_card(conn: Any, row: Any, card: _Card) -> bool:
@@ -572,14 +677,32 @@ def _dismiss_previous(
     agent_id: str,
     user_id: int,
     kind: str,
-    current_key: str,
+    current_keys: set[str],
     now: int,
 ) -> None:
+    if not current_keys:
+        _dismiss_all_automatic(
+            conn,
+            agent_id=agent_id,
+            user_id=user_id,
+            kind=kind,
+            now=now,
+        )
+        return
+    placeholders = ",".join("?" for _ in current_keys)
     conn.execute(
         "UPDATE today_cards SET lifecycle = 'dismissed', snoozed_until = NULL, updated_at = ? "
         "WHERE agent_id = ? AND user_id = ? AND kind = ? "
-        "AND dedupe_key LIKE ? AND dedupe_key != ? AND lifecycle != 'dismissed'",
-        (now, agent_id, user_id, kind, f"auto:{kind}:%", current_key),
+        f"AND dedupe_key LIKE ? AND dedupe_key NOT IN ({placeholders}) "
+        "AND lifecycle != 'dismissed'",
+        (
+            now,
+            agent_id,
+            user_id,
+            kind,
+            f"auto:{kind}:%",
+            *sorted(current_keys),
+        ),
     )
 
 
@@ -600,11 +723,11 @@ async def refresh_automatic_today_cards(
             user_id=user_id,
             kind="inbox",
         )
-        news_owned = has_cron_card_kind(
+        news_owned = has_usable_news_cron_card(
             db,
             agent_id=agent_id,
             user_id=user_id,
-            kind="briefing",
+            now=now,
         )
         conversation = _conversation_card(
             db,
@@ -627,11 +750,17 @@ async def refresh_automatic_today_cards(
                 now=now,
             )
         )
+        project = (
+            _SourceResult(cards=(), loaded=False)
+            if _is_fresh(existing, kind="project", now=now)
+            else await _load_github(db, user_id=user_id, now=now)
+        )
 
         results = {
             "conversation": conversation,
             "mail": mail,
             "news": news,
+            "project": project,
         }
         with db.transaction() as conn:
             if mail_owned:
@@ -665,7 +794,9 @@ async def refresh_automatic_today_cards(
                         agent_id=agent_id,
                         user_id=user_id,
                         kind=kind,
-                        current_key=result.cards[0].dedupe_key,
+                        current_keys={
+                            card.dedupe_key for card in result.cards
+                        },
                         now=now,
                     )
                 elif result.loaded:
@@ -674,6 +805,6 @@ async def refresh_automatic_today_cards(
                         agent_id=agent_id,
                         user_id=user_id,
                         kind=kind,
-                        current_key=f"auto:{kind}:{_today_key(now)}",
+                        current_keys=set(),
                         now=now,
                     )

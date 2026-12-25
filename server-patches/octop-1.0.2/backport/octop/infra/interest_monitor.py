@@ -190,6 +190,12 @@ class InterestMonitorService:
             schedule = str(row["schedule"])
             following = next_run_at(schedule, now=now, timezone_name=self._timezone_name)
             try:
+                fetch_interval = int(row["fetch_interval_minutes"] or 0)
+            except (KeyError, IndexError, TypeError, ValueError):
+                fetch_interval = 0
+            if fetch_interval >= 30:
+                following = now + fetch_interval * 60
+            try:
                 searched = await self._search(str(row["query_text"]))
             except Exception as exc:
                 message = str(exc).strip()[:500] or exc.__class__.__name__

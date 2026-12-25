@@ -51,10 +51,11 @@ RestrictSUIDSGID=true
 ReadWritePaths=/opt/octop/octop.db /opt/octop /data/agent-workspace/.octop/workspaces
 """
     timer = """[Unit]
-Description=Run Octop Xiaomi Health Cloud Sync every 30 minutes
+Description=Run Octop Xiaomi Health Cloud Sync every 4 hours with jitter
 
 [Timer]
-OnCalendar=*:0/30
+OnCalendar=*-*-* 00,04,08,12,16,20:00:00
+RandomizedDelaySec=30min
 Persistent=true
 AccuracySec=1min
 Unit=octop-xiaomi-health.service

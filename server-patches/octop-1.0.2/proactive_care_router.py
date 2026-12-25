@@ -35,6 +35,7 @@ class ProactiveCareConfigBody(BaseModel):
     milestone_enabled: bool = True
     news_enabled: bool = True
     diary_enabled: bool = True
+    project_enabled: bool = True
     milestone_lead_days: int = 7
     news_lookback_hours: int = 72
     diary_lookback_days: int = 3
@@ -42,6 +43,7 @@ class ProactiveCareConfigBody(BaseModel):
     milestone_cooldown_hours: int = 24
     news_cooldown_hours: int = 12
     diary_cooldown_hours: int = 48
+    project_cooldown_hours: int = 6
 
     @field_validator("active_hours_start", "active_hours_end")
     @classmethod
@@ -97,6 +99,7 @@ class ProactiveCareConfigBody(BaseModel):
             ("milestone_cooldown_hours", self.milestone_cooldown_hours),
             ("news_cooldown_hours", self.news_cooldown_hours),
             ("diary_cooldown_hours", self.diary_cooldown_hours),
+            ("project_cooldown_hours", self.project_cooldown_hours),
         ):
             if not 0 <= value <= 24 * 30:
                 raise ValueError(f"{name} 必须在 0–720 小时之间")
@@ -114,6 +117,7 @@ def _config_to_dict(cfg: ProactiveCareConfig) -> dict[str, Any]:
         "milestone_enabled": cfg.milestone_enabled,
         "news_enabled": cfg.news_enabled,
         "diary_enabled": cfg.diary_enabled,
+        "project_enabled": cfg.project_enabled,
         "milestone_lead_days": cfg.milestone_lead_days,
         "news_lookback_hours": cfg.news_lookback_hours,
         "diary_lookback_days": cfg.diary_lookback_days,
@@ -121,6 +125,7 @@ def _config_to_dict(cfg: ProactiveCareConfig) -> dict[str, Any]:
         "milestone_cooldown_hours": cfg.milestone_cooldown_hours,
         "news_cooldown_hours": cfg.news_cooldown_hours,
         "diary_cooldown_hours": cfg.diary_cooldown_hours,
+        "project_cooldown_hours": cfg.project_cooldown_hours,
     }
 
 
@@ -179,6 +184,7 @@ async def put_proactive_care_config(
         milestone_enabled=body.milestone_enabled,
         news_enabled=body.news_enabled,
         diary_enabled=body.diary_enabled,
+        project_enabled=body.project_enabled,
         milestone_lead_days=body.milestone_lead_days,
         news_lookback_hours=body.news_lookback_hours,
         diary_lookback_days=body.diary_lookback_days,
@@ -186,6 +192,7 @@ async def put_proactive_care_config(
         milestone_cooldown_hours=body.milestone_cooldown_hours,
         news_cooldown_hours=body.news_cooldown_hours,
         diary_cooldown_hours=body.diary_cooldown_hours,
+        project_cooldown_hours=body.project_cooldown_hours,
     )
     server.services.repos.proactive_care_config_repo.upsert(cfg)
 

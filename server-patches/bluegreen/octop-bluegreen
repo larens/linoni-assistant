@@ -325,7 +325,13 @@ run_patch_tests() {
       test_usage_today_cards.py \
       test_life_today_cards.py \
       test_today_recommendations.py \
-      test_today_feedback_semantics.py
+      test_today_automatic_news.py \
+      test_today_feedback_semantics.py \
+      test_proactive_scheduler.py \
+      test_proactive_sources.py \
+      test_github_work.py \
+      test_xiaomi_health_sync.py \
+      test_xiaomi_health_cloud.py
   )
 }
 

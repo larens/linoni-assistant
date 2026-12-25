@@ -10,11 +10,13 @@ from proactive_sources import (
     SOURCE_DIARY,
     SOURCE_MILESTONE,
     SOURCE_NEWS,
+    SOURCE_PROJECT,
     ProactiveCandidate,
     ProactiveSourceConfig,
     diary_candidates,
     milestone_candidates,
     news_candidates,
+    project_candidates,
     select_candidates,
 )
 
@@ -136,6 +138,71 @@ class NewsTest(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].source_type, SOURCE_NEWS)
         self.assertIn("https://example.com/a", items[0].context)
+        self.assertFalse(items[0].urgent)
+
+    def test_official_release_with_corroboration_is_urgent(self) -> None:
+        rows = [
+            {
+                "monitor_id": "m1",
+                "query_text": "AI releases",
+                "fingerprint": "fp1",
+                "title": "OpenAI releases Codex 2",
+                "url": "https://openai.com/index/codex-2",
+                "excerpt": "A major release.",
+                "first_seen_at": int(NOW.timestamp()) - 1800,
+            },
+            {
+                "monitor_id": "m2",
+                "query_text": "AI tools",
+                "fingerprint": "fp2",
+                "title": "OpenAI releases Codex 2 update",
+                "url": "https://example.com/codex-2",
+                "excerpt": "Coverage of the release.",
+                "first_seen_at": int(NOW.timestamp()) - 1500,
+            },
+        ]
+        items = news_candidates(rows, now=NOW, lookback_hours=72)
+        self.assertEqual(len(items), 2)
+        self.assertTrue(all(item.urgent for item in items))
+        self.assertGreaterEqual(items[0].evidence, 2.0)
+        self.assertGreaterEqual(items[0].urgency, 5.0)
+
+    def test_official_docs_update_is_not_urgent(self) -> None:
+        rows = [
+            {
+                "monitor_id": "m1",
+                "query_text": "AI tools",
+                "fingerprint": "fp1",
+                "title": "OpenAI 更新 API 文档示例",
+                "url": "https://platform.openai.com/docs/changelog",
+                "excerpt": "Docs update.",
+                "first_seen_at": int(NOW.timestamp()) - 1800,
+            }
+        ]
+        items = news_candidates(rows, now=NOW, lookback_hours=72)
+        self.assertEqual(len(items), 1)
+        self.assertFalse(items[0].urgent)
+
+
+class ProjectTest(unittest.TestCase):
+    def test_recent_project_card_becomes_candidate(self) -> None:
+        rows = [
+            {
+                "card_id": "card-1",
+                "title": "2 个 PR 等你评审",
+                "summary": "【项目概览】2 个开放 PR，1 个超过 7 天未推进。",
+                "why_now": "有评审和停滞项会阻塞后续工作。",
+                "action_prompt": "请分析项目和修改建议，不要直接改代码。",
+                "risk_level": "A2",
+                "updated_at": int(NOW.timestamp()) - 1800,
+            }
+        ]
+        items = project_candidates(rows, now=NOW, lookback_hours=24)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].source_type, SOURCE_PROJECT)
+        self.assertIn("PR", items[0].title)
+        self.assertIn("不要直接改代码", items[0].context)
+        self.assertFalse(items[0].urgent)
 
 
 class SelectionTest(unittest.TestCase):
@@ -143,7 +210,14 @@ class SelectionTest(unittest.TestCase):
         self.config = ProactiveSourceConfig()
         self.now = NOW
 
-    def _candidate(self, source: str, key: str, priority: float) -> ProactiveCandidate:
+    def _candidate(
+        self,
+        source: str,
+        key: str,
+        priority: float,
+        *,
+        urgent: bool = False,
+    ) -> ProactiveCandidate:
         return ProactiveCandidate(
             source_type=source,
             source_key=key,
@@ -151,6 +225,9 @@ class SelectionTest(unittest.TestCase):
             context=key,
             priority=priority,
             occurred_at=self.now,
+            urgency=8.0 if urgent else 0.0,
+            evidence=3.0 if urgent else 0.0,
+            urgent=urgent,
         )
 
     def test_disabled_source_is_filtered(self) -> None:
@@ -171,6 +248,30 @@ class SelectionTest(unittest.TestCase):
             pushed_keys=set(),
             last_pushed={SOURCE_NEWS: int(self.now.timestamp()) - 3600},
             now=self.now,
+        )
+        self.assertEqual(selected, [])
+
+    def test_urgent_news_bypasses_cooldown_and_wins_alone(self) -> None:
+        selected = select_candidates(
+            [
+                self._candidate(SOURCE_CARE, "care:1", 100),
+                self._candidate(SOURCE_NEWS, "news:urgent", 70, urgent=True),
+            ],
+            config=self.config,
+            pushed_keys=set(),
+            last_pushed={SOURCE_NEWS: int(self.now.timestamp()) - 60},
+            now=self.now,
+        )
+        self.assertEqual([item.source_key for item in selected], ["news:urgent"])
+
+    def test_urgent_only_ignores_normal_candidates(self) -> None:
+        selected = select_candidates(
+            [self._candidate(SOURCE_CARE, "care:1", 100)],
+            config=self.config,
+            pushed_keys=set(),
+            last_pushed={},
+            now=self.now,
+            urgent_only=True,
         )
         self.assertEqual(selected, [])
 
