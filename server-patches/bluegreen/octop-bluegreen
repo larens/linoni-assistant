@@ -315,6 +315,9 @@ run_patch_tests() {
     "$release/venv/bin/python" test_memory_health_alerts.py
     "$release/venv/bin/python" test_mobile_today_backport.py
     "$release/venv/bin/python" test_router_phase0.py
+    if [ -f "$KIT_DIR/test_runtime_acceptance.py" ]; then
+      "$release/venv/bin/python" "$KIT_DIR/test_runtime_acceptance.py"
+    fi
     "$release/venv/bin/python" test_router_phase3.py
     "$release/venv/bin/python" test_router_phase35.py
     "$release/venv/bin/python" test_router_phase4.py
@@ -378,6 +381,10 @@ verify_release() {
   }
   trap cleanup EXIT INT TERM
 
+  "$release/venv/bin/python" "$KIT_DIR/verify_runtime.py" \
+    --check-disk-only \
+    --disk-path "$ROOT" >"$work/disk.json"
+
   "$release/venv/bin/python" "$KIT_DIR/prepare_candidate.py" \
     --production-home "$ROOT" \
     --candidate-home "$home" \
@@ -410,6 +417,12 @@ verify_release() {
   "$release/venv/bin/python" "$KIT_DIR/smoke_test.py" \
     --base-url "http://127.0.0.1:$CANDIDATE_PORT" \
     --credentials "$home/candidate-test.json" >"$work/smoke.json"
+
+  "$release/venv/bin/python" "$KIT_DIR/verify_runtime.py" \
+    --base-url "http://127.0.0.1:$CANDIDATE_PORT" \
+    --credentials "$home/candidate-test.json" \
+    --home "$home" \
+    --release "$release" >"$work/runtime.json"
 
   "$release/venv/bin/python" - \
     "$home/octop.db" "$work/database.json" "$home/candidate-test.json" <<'PY'
@@ -462,6 +475,8 @@ PY
   cp "$work/task-migration.log" "$acceptance/task-migration.log"
   cp "$candidate_log" "$acceptance/candidate.log"
   cp "$work/smoke.json" "$acceptance/smoke.json"
+  cp "$work/runtime.json" "$acceptance/runtime.json"
+  cp "$work/disk.json" "$acceptance/disk.json"
   cp "$work/database.json" "$acceptance/database.json"
   date -Is >"$acceptance/accepted-at.txt"
 

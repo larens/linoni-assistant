@@ -71,13 +71,19 @@ or production database:
    version numbers too, and local `usage_log` attribution columns are ensured
    after migrations.
 4. Reapplies every custom patch and runs the patch unit tests.
-5. Copies the current SQLite database through the SQLite backup API.
-6. Disables agents, channels, cron jobs, proactive care, and monitors in the
+5. Requires at least 2 GiB and 10% free space before building the candidate.
+6. Copies the current SQLite database through the SQLite backup API.
+7. Disables agents, channels, cron jobs, proactive care, and monitors in the
    candidate database.
-7. Starts the candidate on `127.0.0.1:18088`.
-8. Tests health, login, agents, providers, threads, cron, Today, mobile diaries,
+8. Starts the candidate on `127.0.0.1:18088`.
+9. Tests health, login, agents, providers, threads, cron, Today, mobile diaries,
    Router main-conversation/tasks/team-roster endpoints, worker status, and the
    managed-update guard.
+10. Exercises post-start runtime closure on the isolated candidate: creates and
+    runs a script cron job through the legacy `cron` channel, verifies its run
+    history, creates and reads back a system backup archive with workspace
+    content, validates the cron/usage schema contract, and runs the memory
+    health check against a candidate-only memory fixture.
 
 During staging, patch-pack operations scripts and their state stay inside the
 candidate release directory; only promotion refreshes live `/opt/octop/ops`.
@@ -142,5 +148,6 @@ Server community releases and Android releases are independent:
 ## Files retained for audit
 
 Each release keeps its migration remap report, patch backups, test output, and
-JSON acceptance evidence under `/opt/octop/releases/<release-id>/acceptance/`.
+JSON acceptance evidence (`smoke.json`, `runtime.json`, `database.json`,
+`disk.json`) under `/opt/octop/releases/<release-id>/acceptance/`.
 Pre-promote database backups are under `/opt/octop/backups/`.

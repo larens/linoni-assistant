@@ -90,6 +90,47 @@ def _disable_side_effects(db_path: Path) -> str:
     return str(active_agent[0])
 
 
+def _set_local_backend_root(value: Any, root: Path) -> bool:
+    if not isinstance(value, dict):
+        return False
+    changed = False
+    kind = str(value.get("type") or "").lower()
+    if kind in {"local_shell", "filesystem"}:
+        value["root_dir"] = str(root)
+        changed = True
+    for child in value.values():
+        if isinstance(child, dict):
+            changed = _set_local_backend_root(child, root) or changed
+    return changed
+
+
+def _isolate_agent_workspaces(db_path: Path, workspace_root: Path) -> None:
+    workspaces = workspace_root / ".octop" / "workspaces"
+    workspaces.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute("SELECT agent_id, config_json FROM agents").fetchall()
+        for agent_id, raw_config in rows:
+            agent_id = str(agent_id)
+            workspace_dir = workspaces / agent_id
+            workspace_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                config = json.loads(raw_config) if raw_config else {}
+            except (TypeError, ValueError, json.JSONDecodeError):
+                config = {}
+            if not isinstance(config, dict):
+                config = {}
+            backend = config.get("backend")
+            if _set_local_backend_root(backend, workspace_root):
+                config["workspace_dir"] = f"/.octop/workspaces/{agent_id}"
+            else:
+                config["workspace_dir"] = str(workspace_dir)
+            conn.execute(
+                "UPDATE agents SET config_json = ? WHERE agent_id = ?",
+                (json.dumps(config, ensure_ascii=False), agent_id),
+            )
+        conn.commit()
+
+
 def _create_test_user(db_path: Path, agent_id: str) -> dict[str, str]:
     password = "Candidate-" + secrets.token_urlsafe(18)
     with sqlite3.connect(db_path) as conn:
@@ -105,13 +146,26 @@ def _create_test_user(db_path: Path, agent_id: str) -> dict[str, str]:
         if row is None:
             raise RuntimeError("no enabled user found in candidate database")
         username = str(row[0])
+        admin_row = conn.execute(
+            "SELECT username FROM users "
+            "WHERE disabled = 0 AND role = 'admin' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if admin_row is None:
+            raise RuntimeError("no enabled admin user found in candidate database")
+        admin_username = str(admin_row[0])
         conn.execute(
             "UPDATE users SET password_hash = ?, login_failed_count = 0, login_locked_until = 0 "
-            "WHERE username = ?",
-            (PasswordHasher().hash(password), username),
+            "WHERE username IN (?, ?)",
+            (PasswordHasher().hash(password), username, admin_username),
         )
         conn.commit()
-    return {"username": username, "password": password, "agent_id": agent_id}
+    return {
+        "username": username,
+        "password": password,
+        "agent_id": agent_id,
+        "admin_username": admin_username,
+        "admin_password": password,
+    }
 
 
 def prepare(production_home: Path, candidate_home: Path, port: int) -> dict[str, object]:
@@ -155,7 +209,12 @@ def prepare(production_home: Path, candidate_home: Path, port: int) -> dict[str,
     (candidate_home / "octop.db-shm").unlink(missing_ok=True)
     _backup_database(production_home / "octop.db", candidate_home / "octop.db")
     active_agent_id = _disable_side_effects(candidate_home / "octop.db")
+    workspace_root = candidate_home.parent / "workspace-root"
+    if workspace_root.exists():
+        shutil.rmtree(workspace_root)
+    _isolate_agent_workspaces(candidate_home / "octop.db", workspace_root)
     credentials = _create_test_user(candidate_home / "octop.db", active_agent_id)
+    credentials["workspace_root"] = str(workspace_root)
     (candidate_home / "candidate-test.json").write_text(
         json.dumps(credentials, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -170,6 +229,7 @@ def prepare(production_home: Path, candidate_home: Path, port: int) -> dict[str,
             "schema_version": conn.execute("SELECT version FROM _schema_version").fetchone()[0],
             "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
             "agents": conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0],
+            "workspace_root": str(workspace_root),
         }
 
 
