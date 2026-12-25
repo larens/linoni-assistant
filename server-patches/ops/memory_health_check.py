@@ -31,7 +31,16 @@ logger = logging.getLogger("octop-memory-health")
 
 
 def _sqlite_uri(path: Path) -> str:
-    return f"file:{quote(path.resolve().as_posix(), safe='/')}?mode=ro"
+    uri = f"file:{quote(path.resolve().as_posix(), safe='/')}?mode=ro"
+    wal = path.with_name(path.name + "-wal")
+    shm = path.with_name(path.name + "-shm")
+    # A read-only WAL database normally needs to create a -shm sidecar. The
+    # health-check unit runs with ReadOnlyPaths, so when there is no live WAL
+    # or shared-memory file, open the immutable snapshot instead of failing
+    # with "unable to open database file".
+    if not shm.exists() and (not wal.exists() or wal.stat().st_size == 0):
+        uri += "&immutable=1"
+    return uri
 
 
 def _discover(roots: list[Path]) -> list[Path]:
@@ -324,6 +333,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", action="append", type=Path, default=None)
     parser.add_argument("--service", default="octop.service")
+    parser.add_argument(
+        "--skip-service-check",
+        action="store_true",
+        help="skip systemd service and deleted-handle checks (candidate verification)",
+    )
     parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_FILE)
     parser.add_argument("--disk-warn-percent", type=float, default=85.0)
     parser.add_argument("--disk-fail-percent", type=float, default=95.0)
@@ -352,8 +366,12 @@ def main() -> int:
 
     roots = args.root or list(DEFAULT_ROOTS)
     databases = _discover(roots)
-    service_active, service_pid = _service_pid(args.service)
-    deleted_handles = _deleted_memory_handles(service_pid) if service_active else []
+    if args.skip_service_check:
+        service_active, service_pid = True, None
+        deleted_handles: list[str] = []
+    else:
+        service_active, service_pid = _service_pid(args.service)
+        deleted_handles = _deleted_memory_handles(service_pid) if service_active else []
     disk = _disk_checks(
         roots,
         warn_percent=args.disk_warn_percent,

@@ -101,6 +101,21 @@ class MemoryHealthAlertTest(unittest.TestCase):
             self.assertFalse(result["attempted"])
             self.assertEqual([], self.sent)
 
+    def test_sqlite_uri_uses_immutable_only_without_live_sidecars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "memory.sqlite"
+            database.write_bytes(b"")
+            self.assertIn("immutable=1", self.module._sqlite_uri(database))
+
+            wal = database.with_name("memory.sqlite-wal")
+            wal.write_bytes(b"live")
+            self.assertNotIn("immutable=1", self.module._sqlite_uri(database))
+            wal.unlink()
+
+            shm = database.with_name("memory.sqlite-shm")
+            shm.write_bytes(b"live")
+            self.assertNotIn("immutable=1", self.module._sqlite_uri(database))
+
 
 if __name__ == "__main__":
     unittest.main()

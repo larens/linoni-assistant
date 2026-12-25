@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,6 +24,7 @@ from octop.infra.conversation.service import (
 from install_router_phase0 import (
     patch_chat_turn_source,
     patch_cron_delivery_source,
+    patch_cron_migration_source,
     patch_cron_repo_source,
     patch_cron_job_source,
     patch_cron_manager_source,
@@ -1284,6 +1286,86 @@ class RouterPhase0Test(unittest.TestCase):
         self.assertEqual(once, twice)
         self.assertIn("conversation_router import router", once)
         self.assertIn('_RouterMount(conversation_router, "/api", ["conversation"])', once)
+
+    def test_cron_migration_patch_keeps_failure_columns_on_rebuild(self) -> None:
+        source = (
+            "def _ensure_cron_jobs_schema(db: DatabasePool) -> None:\n"
+            "    _ensure_column(db, \"cron_jobs\", \"script_path\", \"TEXT\")\n"
+            "\n"
+            "def _rebuild_sqlite_cron_jobs(db: DatabasePool) -> None:\n"
+            "    conn.execute(\n"
+            "        \"\"\"\n"
+            "        CREATE TABLE cron_jobs (\n"
+            "              run_lease_until INTEGER,\n"
+            "              created_at INTEGER NOT NULL\n"
+            "        )\n"
+            "        \"\"\"\n"
+            "    )\n"
+            "\n"
+            "_CRON_JOBS_COLUMNS = (\n"
+            "    \"run_lease_until\",\n"
+            "    \"created_at\",\n"
+            ")\n"
+        )
+        patched = patch_cron_migration_source(source)
+        self.assertEqual(patch_cron_migration_source(patched), patched)
+        self.assertIn('"consecutive_failures"', patched)
+        self.assertIn('"next_retry_at"', patched)
+        self.assertIn("consecutive_failures INTEGER NOT NULL DEFAULT 0", patched)
+        self.assertIn("next_retry_at INTEGER", patched)
+        compile(patched, "infra/db/migrate.py", "exec")
+
+    def test_cron_delivery_installer_restores_legacy_cron_channel_on_103(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / "octop"
+            for relative in (
+                "infra/cron/delivery.py",
+                "infra/gateway/threads.py",
+                "infra/gateway/gateway.py",
+            ):
+                path = site / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+            (site / "infra/cron/delivery.py").write_text(
+                "async def _bind_latest_thread(command):\n"
+                "    return command.pinned_thread_id(\n",
+                encoding="utf-8",
+            )
+            (site / "infra/gateway/threads.py").write_text(
+                "class ThreadRegistry:\n"
+                '    CHANNEL_MCP = "mcp"\n'
+                "    @classmethod\n"
+                "    def virtual_channels(cls):\n"
+                "        return {\n"
+                "            cls.CHANNEL_MCP,\n"
+                "        }\n",
+                encoding="utf-8",
+            )
+            (site / "infra/gateway/gateway.py").write_text(
+                "def _channel_id_for_session(session):\n"
+                "        if session.channel_type == ThreadRegistry.CHANNEL_DASHBOARD:\n"
+                "            return WS_CHANNEL_ID\n"
+                "        return None\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "OCTOP_SITE_PACKAGES": tmp}
+            installer = ROOT / "install_cron_delivery_isolation.py"
+            for _ in range(2):
+                result = subprocess.run(
+                    [sys.executable, str(installer)],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            threads = (site / "infra/gateway/threads.py").read_text(encoding="utf-8")
+            gateway = (site / "infra/gateway/gateway.py").read_text(encoding="utf-8")
+            self.assertEqual(threads.count('CHANNEL_CRON = "cron"'), 1)
+            self.assertEqual(threads.count("cls.CHANNEL_CRON,"), 1)
+            self.assertEqual(gateway.count("ThreadRegistry.CHANNEL_CRON"), 1)
+            compile(threads, "infra/gateway/threads.py", "exec")
+            compile(gateway, "infra/gateway/gateway.py", "exec")
 
     def test_installer_patch_functions_are_idempotent_on_available_source_tree(self) -> None:
         source_root = available_router_source_root()

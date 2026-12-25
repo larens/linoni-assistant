@@ -594,6 +594,51 @@ def patch_cron_repo_source(source: str) -> str:
     return source.replace(anchor, methods + anchor, 1)
 
 
+def patch_cron_migration_source(source: str) -> str:
+    """Keep local cron failure columns when upstream rebuilds the SQLite table."""
+    if "def _ensure_cron_jobs_schema(db: DatabasePool) -> None:" not in source:
+        return source
+    ensure_anchor = '    _ensure_column(db, "cron_jobs", "script_path", "TEXT")\n'
+    if '        "consecutive_failures",\n' not in source:
+        if ensure_anchor not in source:
+            raise RuntimeError("cron jobs schema repair anchor not found")
+        source = source.replace(
+            ensure_anchor,
+            ensure_anchor
+            + '    _ensure_column(\n'
+            + '        db,\n'
+            + '        "cron_jobs",\n'
+            + '        "consecutive_failures",\n'
+            + '        "INTEGER NOT NULL DEFAULT 0",\n'
+            + '    )\n'
+            + '    _ensure_column(db, "cron_jobs", "next_retry_at", "INTEGER")\n',
+            1,
+        )
+    table_anchor = "              run_lease_until INTEGER,\n"
+    if "              consecutive_failures INTEGER" not in source:
+        if table_anchor not in source:
+            raise RuntimeError("cron jobs rebuild table anchor not found")
+        source = source.replace(
+            table_anchor,
+            table_anchor
+            + "              consecutive_failures INTEGER NOT NULL DEFAULT 0,\n"
+            + "              next_retry_at INTEGER,\n",
+            1,
+        )
+    columns_anchor = '    "run_lease_until",\n'
+    if '    "consecutive_failures",\n' not in source:
+        if columns_anchor not in source:
+            raise RuntimeError("cron jobs rebuild columns anchor not found")
+        source = source.replace(
+            columns_anchor,
+            columns_anchor
+            + '    "consecutive_failures",\n'
+            + '    "next_retry_at",\n',
+            1,
+        )
+    return source
+
+
 def _patch_cron_repo_103(source: str) -> str:
     if "consecutive_failures: int" not in source:
         row_anchor = "    run_lease_until: int | None = None\n"
@@ -1708,6 +1753,7 @@ def main() -> None:
     cron_delivery_path = site / "infra/cron/delivery.py"
     cron_live_run_path = site / "infra/cron/live_run.py"
     cron_repo_path = site / "infra/db/repos/cron.py"
+    cron_migration_path = site / "infra/db/migrate.py"
     usage_repo_path = site / "infra/db/repos/usage.py"
     usage_record_path = site / "infra/gateway/process/usage_record.py"
     proactive_scheduler_path = site / "infra/proactive/scheduler.py"
@@ -1723,6 +1769,9 @@ def main() -> None:
         cron_job_path: patch_cron_job_source(cron_job_path.read_text(encoding="utf-8")),
         cron_repo_path: patch_cron_repo_source(
             cron_repo_path.read_text(encoding="utf-8")
+        ),
+        cron_migration_path: patch_cron_migration_source(
+            cron_migration_path.read_text(encoding="utf-8")
         ),
         cron_delivery_path: patch_cron_delivery_source(
             cron_delivery_path.read_text(encoding="utf-8")

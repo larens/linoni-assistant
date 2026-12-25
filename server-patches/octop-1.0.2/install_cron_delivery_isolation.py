@@ -11,33 +11,33 @@ threads_path = site / "infra/gateway/threads.py"
 gateway_path = site / "infra/gateway/gateway.py"
 
 source = delivery_path.read_text()
-if "async def _bind_latest_thread(" in source and "pinned_thread_id(" in source:
-    # Upstream now isolates deliveries per thread and handles virtual sessions
-    # itself. Keep the historical patch as a no-op for 1.0.3+.
-    raise SystemExit(0)
+upstream_thread_isolation = (
+    "async def _bind_latest_thread(" in source and "pinned_thread_id(" in source
+)
 
-# The first deployment moved the session creation out of the lock but left the
-# temporary string literal. Remove it before matching either anchor so reruns
-# are idempotent and do not create two session rows.
-legacy_call = '''        await self._gateway.thread_registry.get_or_create_by_key(
+if not upstream_thread_isolation:
+    # The first deployment moved the session creation out of the lock but left
+    # the temporary string literal. Remove it before matching either anchor so
+    # reruns are idempotent and do not create two session rows.
+    legacy_call = '''        await self._gateway.thread_registry.get_or_create_by_key(
             session_key=command.session_key,
             agent_id=command.agent_id,
             user_id=command.user_id,
             channel_type="cron",
         )
 '''
-if legacy_call in source:
-    source = source.replace(legacy_call, "", 1)
-source = source.replace(
-    '"""Run one delivery under the target channel session lock."""\n\n\n',
-    '"""Run one delivery under the target channel session lock."""\n\n',
-    1,
-)
+    if legacy_call in source:
+        source = source.replace(legacy_call, "", 1)
+    source = source.replace(
+        '"""Run one delivery under the target channel session lock."""\n\n\n',
+        '"""Run one delivery under the target channel session lock."""\n\n',
+        1,
+    )
 
-pristine = '''        async def _locked() -> None:
+    pristine = '''        async def _locked() -> None:
             if command.fresh_thread:
 '''
-flawed = '''        async def _locked() -> None:
+    flawed = '''        async def _locked() -> None:
             await self._gateway.thread_registry.get_or_create_by_key(
                 session_key=command.session_key,
                 agent_id=command.agent_id,
@@ -46,7 +46,7 @@ flawed = '''        async def _locked() -> None:
             )
             if command.fresh_thread:
 '''
-fixed = '''        await self._gateway.thread_registry.get_or_create_by_key(
+    fixed = '''        await self._gateway.thread_registry.get_or_create_by_key(
             session_key=command.session_key,
             agent_id=command.agent_id,
             user_id=command.user_id,
@@ -56,28 +56,28 @@ fixed = '''        await self._gateway.thread_registry.get_or_create_by_key(
         async def _locked() -> None:
             if command.fresh_thread:
 '''
-isolated_call = '''        await self._gateway.thread_registry.get_or_create_by_key(
+    isolated_call = '''        await self._gateway.thread_registry.get_or_create_by_key(
             session_key=command.session_key,
             agent_id=command.agent_id,
             user_id=command.user_id,
             channel_type=ThreadRegistry.CHANNEL_CRON,
         )
 '''
-locked_anchor = "        async def _locked() -> None:\n"
-already_isolated = (
-    locked_anchor in source
-    and isolated_call in source
-    and source.index(isolated_call) < source.index(locked_anchor)
-)
-if not already_isolated:
-    if flawed in source:
-        source = source.replace(flawed, fixed, 1)
-    elif pristine in source:
-        source = source.replace(pristine, fixed, 1)
-    else:
-        raise SystemExit("Octop 1.0.2 cron delivery anchor not found")
+    locked_anchor = "        async def _locked() -> None:\n"
+    already_isolated = (
+        locked_anchor in source
+        and isolated_call in source
+        and source.index(isolated_call) < source.index(locked_anchor)
+    )
+    if not already_isolated:
+        if flawed in source:
+            source = source.replace(flawed, fixed, 1)
+        elif pristine in source:
+            source = source.replace(pristine, fixed, 1)
+        else:
+            raise SystemExit("Octop 1.0.2 cron delivery anchor not found")
 
-notify_old = '''    async def _notify_best_effort(
+    notify_old = '''    async def _notify_best_effort(
         self,
         session: SessionRow,
         agent_id: str,
@@ -86,7 +86,7 @@ notify_old = '''    async def _notify_best_effort(
         if session.channel_type != ThreadRegistry.CHANNEL_DASHBOARD:
             return
 '''
-notify_new = '''    async def _notify_best_effort(
+    notify_new = '''    async def _notify_best_effort(
         self,
         session: SessionRow,
         agent_id: str,
@@ -98,24 +98,24 @@ notify_new = '''    async def _notify_best_effort(
         }:
             return
 '''
-if notify_new not in source:
-    if notify_old not in source:
-        raise SystemExit("Octop 1.0.2 cron notification anchor not found")
-    source = source.replace(notify_old, notify_new, 1)
-delivery_path.write_text(source)
+    if notify_new not in source:
+        if notify_old not in source:
+            raise SystemExit("Octop 1.0.2 cron notification anchor not found")
+        source = source.replace(notify_old, notify_new, 1)
+    delivery_path.write_text(source)
 
+# Legacy cron-only sessions were stored with channel_type="cron". Upstream
+# 1.0.3 dropped that virtual channel, so restore it for existing jobs.
 source = threads_path.read_text()
-channel_old = '''    CHANNEL_MCP = "mcp"
-    CHAT_TYPE_DM = "dm"
-'''
-channel_new = '''    CHANNEL_MCP = "mcp"
-    CHANNEL_CRON = "cron"
-    CHAT_TYPE_DM = "dm"
-'''
+channel_anchor = '    CHANNEL_MCP = "mcp"\n'
 if "CHANNEL_CRON" not in source:
-    if channel_old not in source:
+    if channel_anchor not in source:
         raise SystemExit("Octop 1.0.2 thread channel anchor not found")
-    source = source.replace(channel_old, channel_new, 1)
+    source = source.replace(
+        channel_anchor,
+        channel_anchor + '    CHANNEL_CRON = "cron"\n',
+        1,
+    )
 virtual_anchor = "            cls.CHANNEL_MCP,\n"
 virtual_member = "            cls.CHANNEL_CRON,\n"
 if virtual_member not in source:
@@ -129,19 +129,18 @@ if virtual_member not in source:
 threads_path.write_text(source)
 
 source = gateway_path.read_text()
-routing_old = '''    def _channel_id_for_session(session: SessionRow) -> str:
-        if session.channel_type == ThreadRegistry.CHANNEL_DASHBOARD:
-            return WS_CHANNEL_ID
-'''
-routing_new = '''    def _channel_id_for_session(session: SessionRow) -> str:
-        if session.channel_type in {
-            ThreadRegistry.CHANNEL_DASHBOARD,
-            ThreadRegistry.CHANNEL_CRON,
-        }:
-            return WS_CHANNEL_ID
-'''
-if routing_new not in source:
-    if routing_old not in source:
+if "ThreadRegistry.CHANNEL_CRON" not in source:
+    routing_anchor = (
+        "        if session.channel_type == ThreadRegistry.CHANNEL_DASHBOARD:\n"
+        "            return WS_CHANNEL_ID\n"
+    )
+    if routing_anchor not in source:
         raise SystemExit("Octop 1.0.2 cron channel routing anchor not found")
-    source = source.replace(routing_old, routing_new, 1)
+    source = source.replace(
+        routing_anchor,
+        routing_anchor
+        + "        if session.channel_type == ThreadRegistry.CHANNEL_CRON:\n"
+        + "            return WS_CHANNEL_ID\n",
+        1,
+    )
     gateway_path.write_text(source)
