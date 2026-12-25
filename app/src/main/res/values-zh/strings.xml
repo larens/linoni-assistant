@@ -533,6 +533,11 @@
     <string name="today_mobile_uploaded">服务端已接收 · 等待 Agent 处理</string>
     <string name="today_mobile_ask_agent">交给 Agent 处理</string>
     <string name="today_agent_cards_title">Agent 主动建议</string>
+    <string name="today_interest_section_title">关注专题</string>
+    <string name="today_interest_section_body">每个专题单独一张卡，可以直接问我影响，也可以先读原文。</string>
+    <string name="today_interest_ask">问问助理</string>
+    <string name="today_interest_read_source">读原文</string>
+    <string name="today_interest_why_now">为什么现在看到</string>
     <string name="today_current_cards_title">现在先处理</string>
     <string name="today_current_cards_body">离你最近、最需要现在看一眼的事项。</string>
     <string name="today_upcoming_cards_title">接下来 3 天</string>
@@ -618,6 +623,7 @@
     <string name="today_card_category_diet">饮食分析</string>
     <string name="today_card_category_diet_review">饮食周报</string>
     <string name="today_card_category_medication">服药进度</string>
+    <string name="today_card_category_project">项目推进</string>
     <string name="today_diet_logged_kcal">已登记热量</string>
     <string name="today_diet_meal_count">%1$d/3 餐</string>
     <string name="today_diet_logged_label">已登记</string>
@@ -752,6 +758,7 @@
     <string name="today_card_action_conversation">继续跟进</string>
     <string name="today_card_action_mail">整理邮件</string>
     <string name="today_card_action_news">看重点</string>
+    <string name="today_card_action_project">让助理分析项目</string>
     <string name="today_card_action_task">在主会话处理</string>
     <string name="today_card_action_review">开始回顾</string>
     <string name="today_card_action_default">让 Agent 处理</string>
@@ -775,6 +782,7 @@
     <string name="today_task_close_detail">关闭详情</string>
     <string name="today_card_advice_mail">先看发件人和主题最明确的一封；任何回复都先由你确认。</string>
     <string name="today_card_advice_news">优先打开与你当前判断最相关的一条，其余保留来源即可。</string>
+    <string name="today_card_advice_project">先处理待评审和停滞的 PR，再决定是否拆分大改动。</string>
     <string name="today_signal_judgment">核心判断</string>
     <string name="today_signal_evidence_strength">证据强度</string>
     <string name="today_signal_uncertainty">不确定</string>
@@ -1141,6 +1149,8 @@
     <string name="proactive_care_source_milestone_desc">生日、纪念日、成就日等提前提醒。</string>
     <string name="proactive_care_source_news">关注新闻</string>
     <string name="proactive_care_source_news_desc">兴趣监控发现的新变化，只在确实相关时推送。</string>
+    <string name="proactive_care_source_project">项目推进</string>
+    <string name="proactive_care_source_project_desc">GitHub 上的待评审、评论和停滞项，提醒我推进未完成工作。</string>
     <string name="proactive_care_source_diary">日记成长</string>
     <string name="proactive_care_source_diary_desc">从每日日记的成长和未闭环事项里继续跟进。</string>
     <string name="proactive_care_milestone_lead">里程碑提前提醒</string>

@@ -169,6 +169,17 @@ fun TodayPane(
             }
         }
     }
+    val currentFeedItems = remember(visibleCurrentCards) {
+        todayFeedItems(visibleCurrentCards)
+    }
+    val currentInterestItems = remember(currentFeedItems) {
+        currentFeedItems.filterIsInstance<TodayFeedItem.Interest>()
+    }
+    val currentActionCards = remember(currentFeedItems) {
+        currentFeedItems
+            .filterIsInstance<TodayFeedItem.Standard>()
+            .map(TodayFeedItem.Standard::card)
+    }
     val reviewPeriod = remember(nowMillis) { todayReviewPeriod(nowMillis) }
     val completedReview = remember(todayCards, reviewPeriod.date) {
         completedScheduleHighlights(todayCards, nowMillis)
@@ -288,14 +299,45 @@ fun TodayPane(
                     }
                 }
 
-                if (currentCards.isNotEmpty()) {
+                if (currentInterestItems.isNotEmpty()) {
+                    item {
+                        TodaySectionTitle(
+                            title = stringResource(R.string.today_interest_section_title),
+                            body = stringResource(R.string.today_interest_section_body),
+                        )
+                    }
+                    items(
+                        currentInterestItems,
+                        key = { "today-interest-${it.card.id}-${it.topic.key}" },
+                    ) { item ->
+                        TodayInterestStoryCard(
+                            card = item.card,
+                            topic = item.topic,
+                            nowMillis = nowMillis,
+                            onProcess = {
+                                if (item.card.lifecycle == TodayCardLifecycle.UNREAD) {
+                                    todayViewModel.markRead(item.card)
+                                }
+                                onProcessMobileSignal(
+                                    todayInterestPrompt(item.card, item.topic),
+                                    item.card.id,
+                                )
+                            },
+                            onSnooze = { todayViewModel.snooze(item.card) },
+                            onFeedback = { todayViewModel.sendFeedback(item.card, it) },
+                            onClose = { todayViewModel.dismiss(item.card) },
+                        )
+                    }
+                }
+
+                if (currentActionCards.isNotEmpty()) {
                     item {
                         TodaySectionTitle(
                             title = stringResource(R.string.today_current_cards_title),
                             body = stringResource(R.string.today_current_cards_body),
                         )
                     }
-                    items(visibleCurrentCards, key = { "today-card-${it.id}" }) { card ->
+                    items(currentActionCards, key = { "today-card-${it.id}" }) { card ->
                         renderTodayCard(card, false)
                     }
                 }

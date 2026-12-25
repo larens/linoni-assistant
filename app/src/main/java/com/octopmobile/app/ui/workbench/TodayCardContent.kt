@@ -300,7 +300,9 @@ private fun TodayCardEntity.currentPriority(nowMillis: Long, zoneId: ZoneId): In
         actionState == TodayCardActionState.WAITING_CONFIRMATION ||
             riskLevel == "A3" ||
             riskLevel == "A4"
+    val workLift = if (kind == "project") 8 else 0
     return base +
+        workLift +
         (if (needsConfirmation) 30 else 0) +
         (if (lifecycle == "unread") 4 else 0) +
         (if (pendingMail) 10 else 0)
@@ -1858,6 +1860,87 @@ internal data class TodayCardFact(
     val url: String?,
     val imageUrl: String?,
 )
+
+internal data class TodayInterestTopic(
+    val key: String,
+    val title: String,
+    val excerpt: String?,
+    val sourceType: String,
+    val sourceLabel: String?,
+    val url: String?,
+    val imageUrl: String?,
+    val isLead: Boolean,
+)
+
+internal sealed interface TodayFeedItem {
+    data class Standard(val card: TodayCardEntity) : TodayFeedItem
+
+    data class Interest(
+        val card: TodayCardEntity,
+        val topic: TodayInterestTopic,
+    ) : TodayFeedItem
+}
+
+internal fun todayFeedItems(cards: List<TodayCardEntity>): List<TodayFeedItem> =
+    cards.flatMap { card ->
+        val topics = todayInterestTopics(card)
+        if (topics.isEmpty()) {
+            listOf(TodayFeedItem.Standard(card))
+        } else {
+            topics.map { TodayFeedItem.Interest(card, it) }
+        }
+    }
+
+internal fun todayInterestTopics(card: TodayCardEntity): List<TodayInterestTopic> {
+    if (card.kind != "news") return emptyList()
+    val facts = todayNewsFacts(decodeTodayCardEvidence(card.evidenceJson))
+    if (facts.size != 1) return emptyList()
+    val fact = facts.single()
+    return listOf(
+        TodayInterestTopic(
+            key = "${card.id}:${fact.url ?: fact.title}",
+            title = fact.title,
+            excerpt = fact.excerpt,
+            sourceType = fact.sourceType,
+            sourceLabel = todayInterestSourceLabel(fact.url),
+            url = fact.url,
+            imageUrl = fact.imageUrl,
+            isLead = true,
+        ),
+    )
+}
+
+internal fun todayInterestPrompt(
+    card: TodayCardEntity,
+    topic: TodayInterestTopic,
+): String = buildString {
+    append("我刚在 Today 看到「")
+    append(topic.title)
+    append("」")
+    topic.sourceLabel?.let {
+        append("（")
+        append(it)
+        append("）")
+    }
+    append("。")
+    append("请先用几句话帮我判断：真正的新变化是什么、和我长期关注的方向有什么关系、")
+    append("接下来一周值不值得继续跟进。")
+    append("不要复述整篇文章，也不要把所有信息都列成待办；")
+    append("最后只给一个最值得做的下一步。")
+    topic.url?.let {
+        append("\n原文：")
+        append(it)
+    }
+    if (card.goalTitle?.isNotBlank() == true) {
+        append("\n关联目标：")
+        append(card.goalTitle)
+    }
+}
+
+private fun todayInterestSourceLabel(url: String?): String? =
+    url?.let { runCatching { URI(it).host }.getOrNull() }
+        ?.removePrefix("www.")
+        ?.takeIf(String::isNotBlank)
 
 internal fun decodeTodayCardEvidence(evidenceJson: String): List<TodayEvidenceDto> =
     runCatching {

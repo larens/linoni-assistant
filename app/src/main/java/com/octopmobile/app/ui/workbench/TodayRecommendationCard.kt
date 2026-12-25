@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -97,6 +98,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import com.octopmobile.app.R
 import com.octopmobile.app.data.db.TodayCardEntity
+import com.octopmobile.app.data.db.TodayCardLifecycle
 import com.octopmobile.app.data.remote.dto.TodayCardActionState
 import com.octopmobile.app.data.remote.dto.TodayFeedbackType
 import com.octopmobile.app.data.remote.dto.TodayTrackingDto
@@ -880,6 +882,204 @@ internal fun TodayRecommendationCard(
                 onReply(message)
             },
         )
+    }
+}
+
+@Composable
+internal fun TodayInterestStoryCard(
+    card: TodayCardEntity,
+    topic: TodayInterestTopic,
+    nowMillis: Long,
+    onProcess: () -> Unit,
+    onSnooze: () -> Unit,
+    onFeedback: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val shape = RoundedCornerShape(22.dp)
+    val accent = todayCardAccent(card.kind, isPast = false)
+    val cardTime = remember(card.kind, card.title, card.occurredAt, card.updatedAt, nowMillis) {
+        todayCardTime(card, nowMillis)
+    }
+    var menuExpanded by remember(topic.key) { mutableStateOf(false) }
+    val openSource = topic.url?.let { url ->
+        { uriHandler.openUri(url) }
+    }
+    val cardModifier = if (openSource != null) {
+        Modifier.clickable(onClick = openSource)
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.surface,
+                        accent.copy(alpha = 0.07f),
+                    ),
+                ),
+            )
+            .border(1.dp, accent.copy(alpha = 0.14f), shape)
+            .then(cardModifier),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CategoryPill(
+                    kind = card.kind,
+                    accent = accent,
+                    icon = Icons.Filled.Newspaper,
+                    label = topic.sourceLabel,
+                )
+                Spacer(Modifier.width(8.dp))
+                if (card.lifecycle == TodayCardLifecycle.UNREAD) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (cardTime != null) {
+                    TodayCardTimeLabel(
+                        time = cardTime,
+                        nowMillis = nowMillis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.MoreHoriz,
+                            contentDescription = stringResource(R.string.today_card_more_actions),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TodayCardMenu(
+                        expanded = menuExpanded,
+                        card = card,
+                        onDismiss = { menuExpanded = false },
+                        onSnooze = onSnooze,
+                        onFeedback = onFeedback,
+                        onClose = onClose,
+                        onShare = {
+                            shareTodayCardText(context, card, nowMillis)
+                        },
+                        sourceUrl = topic.url,
+                        onOpenSource = { url -> uriHandler.openUri(url) },
+                    )
+                }
+            }
+
+            topic.imageUrl?.let { imageUrl ->
+                Spacer(Modifier.height(12.dp))
+                TodayMediaImage(
+                    imageUrl = imageUrl,
+                    fallbackText = topic.sourceLabel ?: topic.title,
+                    fallbackIcon = Icons.Filled.Newspaper,
+                    accent = accent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(168.dp),
+                    shape = RoundedCornerShape(16.dp),
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = topic.title,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            topic.excerpt?.takeIf(String::isNotBlank)?.let { excerpt ->
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = excerpt,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (topic.isLead && card.whyNow.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = accent.copy(alpha = 0.07f),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(
+                            text = stringResource(R.string.today_interest_why_now),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = accent,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = card.whyNow,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = onProcess,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = Color.White,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(stringResource(R.string.today_interest_ask))
+                }
+                OutlinedButton(
+                    onClick = { openSource?.invoke() },
+                    enabled = openSource != null,
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.today_interest_read_source))
+                }
+            }
+        }
     }
 }
 
@@ -3131,6 +3331,7 @@ private fun todayCardCategoryName(kind: String): String = stringResource(
         "diet" -> R.string.today_card_category_diet
         "diet_review" -> R.string.today_card_category_diet_review
         "medication" -> R.string.today_card_category_medication
+        "project" -> R.string.today_card_category_project
         else -> R.string.today_card_category_update
     },
 )
@@ -3151,6 +3352,7 @@ private fun todayCardIcon(kind: String): ImageVector = when (kind) {
     "diet" -> Icons.Filled.Restaurant
     "diet_review" -> Icons.Filled.BarChart
     "medication" -> Icons.Filled.Medication
+    "project" -> Icons.Filled.Build
     else -> Icons.Filled.AutoAwesome
 }
 
@@ -3168,6 +3370,7 @@ private fun todayCardAccent(kind: String, isPast: Boolean): Color = when {
     kind == "diet" -> Color(0xFF6F8F3A)
     kind == "diet_review" -> Color(0xFF4F7A63)
     kind == "medication" -> Color(0xFFB45A7A)
+    kind == "project" -> Color(0xFF2F6F9F)
     else -> Color(0xFF5B8DEF)
 }
 
@@ -3206,6 +3409,7 @@ private fun todayCardActionLabel(
         card.kind == "conversation" -> stringResource(R.string.today_card_action_conversation)
         card.kind == "mail" -> stringResource(R.string.today_card_action_mail)
         card.kind == "news" -> stringResource(R.string.today_card_action_news)
+        card.kind == "project" -> stringResource(R.string.today_card_action_project)
         card.kind == "signal" -> stringResource(R.string.today_signal_view_analysis)
         card.kind == "task" -> stringResource(R.string.today_card_action_task)
         card.kind == "review" -> stringResource(R.string.today_card_action_review)
@@ -3232,6 +3436,7 @@ private fun todayCardAdvice(
     card.kind == "conversation" -> stringResource(R.string.today_card_advice_conversation)
     card.kind == "mail" -> stringResource(R.string.today_card_advice_mail)
     card.kind == "news" -> stringResource(R.string.today_card_advice_news)
+    card.kind == "project" -> stringResource(R.string.today_card_advice_project)
     card.kind == "signal" -> stringResource(R.string.today_signal_advice)
     card.kind == "usage" -> stringResource(R.string.today_card_advice_usage)
     card.kind == "review" -> stringResource(R.string.today_card_advice_review)

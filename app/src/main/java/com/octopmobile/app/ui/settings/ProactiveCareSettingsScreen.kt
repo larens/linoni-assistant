@@ -59,10 +59,11 @@ private enum class FrequencyPreset(
     val milestoneCooldown: Int,
     val newsCooldown: Int,
     val diaryCooldown: Int,
+    val projectCooldown: Int,
 ) {
-    LOW(24, 48, 48, 48, 24, 72),
-    STANDARD(12, 24, 24, 24, 12, 48),
-    HIGH(4, 12, 8, 8, 4, 24),
+    LOW(24, 48, 48, 48, 24, 72, 24),
+    STANDARD(12, 24, 24, 24, 12, 48, 6),
+    HIGH(2, 6, 4, 4, 2, 12, 2),
 }
 
 private fun presetFor(minHours: Int): FrequencyPreset = when {
@@ -124,6 +125,7 @@ fun ProactiveCareSettingsScreen(onBack: () -> Unit) {
                 milestoneEnabled = value.milestoneEnabled,
                 newsEnabled = value.newsEnabled,
                 diaryEnabled = value.diaryEnabled,
+                projectEnabled = value.projectEnabled,
                 milestoneLeadDays = value.milestoneLeadDays,
                 newsLookbackHours = value.newsLookbackHours,
                 diaryLookbackDays = value.diaryLookbackDays,
@@ -131,6 +133,7 @@ fun ProactiveCareSettingsScreen(onBack: () -> Unit) {
                 milestoneCooldownHours = value.milestoneCooldownHours,
                 newsCooldownHours = value.newsCooldownHours,
                 diaryCooldownHours = value.diaryCooldownHours,
+                projectCooldownHours = value.projectCooldownHours,
             )
             when (val result = container.api(host).updateProactiveCare(id, body)) {
                 is ApiResult.Ok -> {
@@ -230,6 +233,7 @@ fun ProactiveCareSettingsScreen(onBack: () -> Unit) {
                                             milestoneCooldownHours = item.milestoneCooldown,
                                             newsCooldownHours = item.newsCooldown,
                                             diaryCooldownHours = item.diaryCooldown,
+                                            projectCooldownHours = item.projectCooldown,
                                         )
                                         saved = false
                                     },
@@ -311,6 +315,14 @@ fun ProactiveCareSettingsScreen(onBack: () -> Unit) {
                         checked = value.newsEnabled,
                     ) {
                         config = value.copy(newsEnabled = it)
+                        saved = false
+                    }
+                    SourceToggle(
+                        title = stringResource(R.string.proactive_care_source_project),
+                        subtitle = stringResource(R.string.proactive_care_source_project_desc),
+                        checked = value.projectEnabled,
+                    ) {
+                        config = value.copy(projectEnabled = it)
                         saved = false
                     }
                     SourceToggle(
