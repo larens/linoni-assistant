@@ -323,6 +323,7 @@ run_patch_tests() {
     "$release/venv/bin/python" test_peer_budget.py
     "$release/venv/bin/python" test_conversation_efficiency.py
     "$release/venv/bin/python" test_compaction_memory.py
+    "$release/venv/bin/python" test_proactive_compatibility.py
     "$release/venv/bin/python" test_feed_and_router_governance.py
     "$release/venv/bin/python" test_artifact_shares.py
     "$release/venv/bin/python" test_artifact_lifecycle.py

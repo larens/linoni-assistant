@@ -178,6 +178,11 @@ class ProactiveCareScheduler:
         session_repo: SessionRepo,
         agent_repo: AgentRepo | None = None,
         user_repo: UserRepo | None = None,
+        thread_repo: Any | None = None,
+        thread_message_repo: Any | None = None,
+        care_push_repo: CarePushRepo | None = None,
+        is_agent_busy: Any | None = None,
+        has_pending_hitl: Any | None = None,
         default_timezone: str = _UTC_TZ_NAME,
     ) -> None:
         self._care_service = care_service
@@ -185,6 +190,11 @@ class ProactiveCareScheduler:
         self._session_repo = session_repo
         self._agent_repo = agent_repo
         self._user_repo = user_repo
+        self._thread_repo = thread_repo
+        self._thread_message_repo = thread_message_repo
+        self._care_push_repo = care_push_repo
+        self._is_agent_busy = is_agent_busy
+        self._has_pending_hitl = has_pending_hitl
         self._default_timezone = default_timezone
         # agent_id -> asyncio.Task
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -196,11 +206,21 @@ class ProactiveCareScheduler:
         config_repo: ProactiveCareConfigRepo,
         session_repo: SessionRepo,
         care_push_repo: CarePushRepo,
+        thread_repo: Any | None = None,
+        thread_message_repo: Any | None = None,
     ) -> None:
         """Point scheduler/care persistence at a rebound control-plane pool."""
         self._config_repo = config_repo
         self._session_repo = session_repo
-        self._care_service.replace_care_push_repo(care_push_repo)
+        self._care_push_repo = care_push_repo
+        if thread_repo is not None:
+            self._thread_repo = thread_repo
+        if thread_message_repo is not None:
+            self._thread_message_repo = thread_message_repo
+        self._care_service.replace_care_push_repo(
+            care_push_repo,
+            thread_message_repo=thread_message_repo,
+        )
 
     async def start_all(self) -> None:
         """At system startup, register random scheduling tasks for all agents with enabled=true.

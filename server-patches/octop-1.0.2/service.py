@@ -15,13 +15,18 @@ per-source cooldowns. The LLM only writes the final wording.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from octop.i18n.loader import tr as i18n_tr
+from octop.infra.db.repos.threads import ThreadRow
+from octop.infra.gateway.threads import ThreadRegistry
+from octop.infra.history.projection import message_inputs
 from octop.infra.proactive.picker import EpisodePicker
 from octop.infra.proactive.sources import (
     SOURCE_CARE,
@@ -36,10 +41,12 @@ from octop.infra.proactive.sources import (
 )
 from octop.infra.utils.llm_text import ainvoke_text
 from octop.infra.utils.locale import normalize_locale
+from octop.infra.utils.ulid import new_ulid
 
 if TYPE_CHECKING:
     from octop.infra.agents.manager import AgentManager
     from octop.infra.db.repos.care_push import CarePushRepo
+    from octop.infra.db.repos.thread_messages import ThreadMessageRepo
     from octop.infra.gateway.gateway import Gateway
 
 logger = logging.getLogger(__name__)
@@ -47,6 +54,12 @@ logger = logging.getLogger(__name__)
 _MAX_MESSAGE_LEN = 320
 _DEFAULT_WINDOW_DAYS = 7
 _FALLBACK_WINDOW_DAYS = 30
+
+
+@dataclass(frozen=True)
+class _DeliveredCare:
+    thread_id: str
+    message_id: str
 
 
 def _today_in_timezone(now: datetime, timezone_name: str, *, locale: str) -> str:
@@ -108,6 +121,7 @@ class ProactiveCareService:
         gateway: Gateway,
         care_push_repo: CarePushRepo,
         agent_manager: AgentManager,
+        thread_message_repo: ThreadMessageRepo | None = None,
         timezone: str = "Asia/Shanghai",
         budget_gate: Any | None = None,
         usage_repo: Any | None = None,
@@ -115,6 +129,7 @@ class ProactiveCareService:
         self._gateway = gateway
         self._care_push_repo = care_push_repo
         self._agent_manager = agent_manager
+        self._thread_message_repo = thread_message_repo
         self._timezone = timezone or "Asia/Shanghai"
         self._budget_gate = budget_gate
         self._usage_repo = usage_repo
@@ -124,8 +139,106 @@ class ProactiveCareService:
             fallback_days=_FALLBACK_WINDOW_DAYS,
         )
 
-    def replace_care_push_repo(self, care_push_repo: CarePushRepo) -> None:
+    def replace_care_push_repo(
+        self,
+        care_push_repo: CarePushRepo,
+        thread_message_repo: ThreadMessageRepo | None = None,
+    ) -> None:
         self._care_push_repo = care_push_repo
+        if thread_message_repo is not None:
+            self._thread_message_repo = thread_message_repo
+
+    async def _bind_latest_thread(self, session_key: str) -> None:
+        registry = self._gateway.thread_registry
+        latest = registry.latest_active_thread(session_key=session_key)
+        if not isinstance(latest, ThreadRow):
+            return
+        if registry.get_bound_thread_id(session_key) == latest.thread_id:
+            return
+        session = registry.get_session(session_key)
+        if session is None:
+            return
+        await registry.rebind(
+            session_key=session_key,
+            thread_id=latest.thread_id,
+            agent_id=session.agent_id,
+            acting_user_id=session.user_id,
+        )
+
+    def _project_best_effort(self, thread_id: str, appended: list[Any]) -> None:
+        if self._thread_message_repo is None or not appended:
+            return
+        try:
+            self._thread_message_repo.append_if_ready(
+                thread_id,
+                message_inputs(appended, dedupe_missing_ids=True),
+            )
+        except Exception:
+            logger.warning(
+                "ProactiveCareService: failed to append history projection thread=%s",
+                thread_id,
+                exc_info=True,
+            )
+
+    async def _notify_best_effort(
+        self,
+        session: Any,
+        agent_id: str,
+        text: str,
+    ) -> None:
+        if session.channel_type != ThreadRegistry.CHANNEL_DASHBOARD:
+            return
+        try:
+            await self._gateway.notify_dashboard_push(session, agent_id, text)
+        except Exception:
+            logger.warning(
+                "ProactiveCareService: failed to send dashboard notification thread=%s",
+                session.thread_id,
+                exc_info=True,
+            )
+
+    async def _deliver(
+        self,
+        agent_id: str,
+        session_key: str,
+        care_text: str,
+        *,
+        can_send: Callable[[], bool] | None = None,
+    ) -> _DeliveredCare | None:
+        delivered: _DeliveredCare | None = None
+
+        async def _locked() -> None:
+            nonlocal delivered
+            if can_send is not None and not can_send():
+                logger.info(
+                    "ProactiveCareService: user activity changed before locked delivery, "
+                    "discarding agent=%s",
+                    agent_id,
+                )
+                return
+            await self._bind_latest_thread(session_key)
+            session = self._gateway.require_session(agent_id, session_key)
+            message_id = f"care:{new_ulid()}:assistant"
+            await self._agent_manager.ensure_expert_runtime(agent_id)
+            harness = self._agent_manager.get_agent(agent_id)
+            appended = await harness.aappend_messages(
+                session.thread_id,
+                [AIMessage(content=care_text, id=message_id)],
+            )
+            self._project_best_effort(session.thread_id, appended)
+            await self._gateway.push_session_text(
+                session,
+                care_text,
+                title_source=care_text,
+            )
+            await self._notify_best_effort(session, agent_id, care_text)
+            delivered = _DeliveredCare(
+                thread_id=session.thread_id,
+                message_id=message_id,
+            )
+
+        await self._gateway.run_in_session(agent_id, session_key, _locked)
+        return delivered
 
     async def _collect_candidates(
         self,
@@ -300,6 +413,7 @@ class ProactiveCareService:
         user_id: int | None = None,
         config: Any | None = None,
         urgent_only: bool = False,
+        can_send: Callable[[], bool] | None = None,
     ) -> bool:
         """Run one proactive round. Returns whether a message was pushed."""
         logger.info(
@@ -312,6 +426,7 @@ class ProactiveCareService:
             user_id = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
 
         try:
+            await self._agent_manager.ensure_expert_runtime(agent_id)
             agent = self._agent_manager.get_agent(agent_id)
         except Exception as exc:
             logger.warning(
@@ -469,8 +584,22 @@ class ProactiveCareService:
                     exc_info=True,
                 )
 
+        if can_send is not None and not can_send():
+            if budget_lease is not None:
+                budget_lease.finish(actual_tokens=actual_tokens, failed=False)
+            logger.info(
+                "ProactiveCareService: user activity changed during generation, "
+                "discarding agent=%s",
+                agent_id,
+            )
+            return False
         try:
-            await self._gateway.push_text_from_session(agent_id, session_key, message)
+            delivered = await self._deliver(
+                agent_id,
+                session_key,
+                message,
+                can_send=can_send,
+            )
         except Exception as exc:
             if budget_lease is not None:
                 budget_lease.finish(actual_tokens=actual_tokens, failed=True)
@@ -480,6 +609,10 @@ class ProactiveCareService:
                 session_key,
                 exc,
             )
+            return False
+        if delivered is None:
+            if budget_lease is not None:
+                budget_lease.finish(actual_tokens=actual_tokens, failed=False)
             return False
         if budget_lease is not None:
             budget_lease.finish(actual_tokens=actual_tokens, failed=False)
