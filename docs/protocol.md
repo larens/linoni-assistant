@@ -209,6 +209,12 @@ Health Connect 事件当前包括 `health.steps_30d`、`health.sleep_session`、
 
 `today/sources` 只返回实际出现过数据或配置了兴趣监控的来源，不把“从未接入”伪装成“今天没有变化”。移动端来源按最近一次成功入库时间判断是否过期：系统日历 36 小时、Health Connect 72 小时、主动分享 30 天；网页兴趣会区分 `ok/stale/pending/error/muted`，并携带下一次运行时间。该接口没有新增数据库真值，状态由现有 `mobile_events`、`interest_monitors` 和反馈回退字段实时计算。Android 在 Today 顶部展示可点击的数据覆盖状态，分别进入手机数据或兴趣监控页。
 
+**GitHub 项目推进**：Today 在用户已启用 GitHub 连接器（或服务端配置 `OCTOP_GITHUB_TOKEN` / `GITHUB_TOKEN`）时，读取近 14 天有推送的仓库，汇总本周提交、开放 PR、评论、待评审、停滞和大改动项，生成一张 `kind=project` 的 A2 卡。卡片保留仓库与 PR 原始 URL，并把“具体修改建议”作为 `action_prompt` 交给会话中的助理；不会直接改代码、评论、合并或推送。同一自然日按 `auto:project:YYYY-MM-DD` 更新原卡，自动刷新最多每 20 分钟一次。用户可在“主动消息”设置中关闭“项目推进”来源。
+
+自动新闻刷新会为每个关注词挑出一条最值得先看的结果，发布为独立 `kind=news` 卡，稳定键为 `auto:news:<URL 哈希>`；其余结果合并为一张 `auto:news:digest:<日期>` 摘要卡，避免 Today 被逐条新闻拉得过长。Android 仅把单证据 `news` 卡展示为“关注专题”，多证据 `news` 与旧版 `briefing` 聚合卡继续作为一张卡阅读；专题卡提供来源、摘要、封面、原文入口和“问问助理”。
+
+主动消息优先投递到用户的主 dashboard 会话，而不是最近运行过的 cron / worker 会话。服务端应把留言写成具体、自然、像熟人主动开口的一段话：先说明为什么此时想起这件事，允许只分享一个观察或问题，不要求每次都有待办；如果确实需要行动，只给一个明确的下一步。
+
 移动事件除日历、健康与分享外，还允许 `android_alarm_timer`、`android_usage_stats`、`android_contacts`、`android_files`、`android_location`、`android_notifications`、`android_sms`。这些来源沿用同一幂等入库和加密 outbox，不自动生成 Today 卡；位置事件使用 `private_location` 隐私级别。具体采集范围见 [`connect-apps.md`](connect-apps.md)。
 
 Agent 通过内置受限工具 `today_card_publish` 发布卡片，不解析会话自由文本。工具要求稳定 `dedupe_key`、非空标题/摘要/`why_now`/`action_prompt`、至少一条可检查证据和 A0-A4 风险等级，并校验 Agent、用户与可选目标归属。证据支持三类：`mobile_event` 必须引用当前用户已入库的 `event_id`，`web` 必须提供 http(s) URL，`conversation` 必须引用同一 Agent、同一用户的真实 `thread_id`。同一 `dedupe_key` 更新原卡而不新增重复卡；已归档卡片不会因重复发布被重新唤醒。
