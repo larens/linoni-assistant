@@ -19,15 +19,18 @@ def patch_artifact_source(source: str) -> str:
         "execute",
     }
 )'''
-    if tool_anchor not in source:
+    if tool_anchor in source:
+        source = source.replace(tool_anchor, tool_patch, 1)
+    elif '"execute",' not in source:
         raise RuntimeError("thread artifact tool list anchor not found")
-    source = source.replace(tool_anchor, tool_patch, 1)
 
     regex_anchor = '''    r"(?:^|[\\s\\"'`])((?:outbound|inbound|generated)/[^\\s\\"'<>]+)",'''
     regex_patch = '''    r"(?:^|[\\s\\"'`/])((?:outbound|inbound|generated)/[^\\s\\"'<>]+)",'''
-    if regex_anchor not in source:
+    if regex_anchor in source:
+        source = source.replace(regex_anchor, regex_patch, 1)
+    elif "((?:outbound|inbound|generated)/" not in source:
         raise RuntimeError("thread artifact path regex anchor not found")
-    return source.replace(regex_anchor, regex_patch, 1)
+    return source
 
 
 def patch_middleware(source: str) -> str:
@@ -44,29 +47,27 @@ def patch_middleware(source: str) -> str:
         1,
     )
 
-    old_record = '''        tool_call = request.tool_call
-        name = str(tool_call.get("name") or "")
-        if not is_artifact_tool_name(name):
-            return
-        thread_id = current_thread_id()
-        if not thread_id:
-            return
-        raw_args = tool_call.get("args")
-        paths = extract_artifact_paths(
-            tool_name=name,
-            args=raw_args if isinstance(raw_args, (str, Mapping)) else None,
-            result=result.content,
-            workspace_dir=self._workspace_dir,
-        )
-        if not paths:
-            return
-        self._append(thread_id, paths)
-        room = peer_room_thread_id(thread_id)
-        if room:
-            self._append(room, paths)
-        self._maybe_record_pending_plan(thread_id, paths)
-'''
-    new_record = '''        tool_call = request.tool_call
+    record_method = source.find("    def _record(")
+    record_start = source.find(
+        "        tool_call = request.tool_call\n",
+        max(record_method, 0),
+    )
+    record_end = source.find("\n    def _", record_start)
+    if record_method < 0 or record_start < 0 or record_end < 0:
+        raise RuntimeError("thread artifact record block not found")
+    old_record = source[record_start:record_end]
+    workspace = (
+        "self._artifact_workspace()"
+        if "self._artifact_workspace()" in old_record
+        else "self._workspace_dir"
+    )
+    producer = (
+        "        agent_id = self._producer_agent_id()\n"
+        if "agent_id = self._producer_agent_id()" in old_record
+        else ""
+    )
+    append_agent = ", agent_id=agent_id" if producer else ""
+    new_record = f'''        tool_call = request.tool_call
         name = str(tool_call.get("name") or "")
         base_name = name.rsplit("/", 1)[-1].lower()
         removing = base_name in _ARTIFACT_REMOVAL_TOOL_BASES
@@ -76,34 +77,31 @@ def patch_middleware(source: str) -> str:
         if not thread_id:
             return
         raw_args = tool_call.get("args")
-        # ``write_file`` only supplies the supported path-key extraction here;
-        # the delete tool itself is already known to have succeeded.
         paths = extract_artifact_paths(
             tool_name="write_file" if removing else name,
             args=raw_args if isinstance(raw_args, (str, Mapping)) else None,
             result=None if removing else result.content,
-            workspace_dir=self._workspace_dir,
+            workspace_dir={workspace},
         )
         if not paths:
             return
-        room = peer_room_thread_id(thread_id)
+{producer}        room = peer_room_thread_id(thread_id)
         if removing:
             self._remove(thread_id, paths)
             if room:
                 self._remove(room, paths)
             return
-        self._append(thread_id, paths)
+        self._append(thread_id, paths{append_agent})
         if room:
-            self._append(room, paths)
+            self._append(room, paths{append_agent})
         self._maybe_record_pending_plan(thread_id, paths)
 '''
-    if old_record not in source:
-        raise RuntimeError("thread artifact record block not found")
-    source = source.replace(old_record, new_record, 1)
+    source = source[:record_start] + new_record + source[record_end:]
 
     append_anchor = '''    def _maybe_record_pending_plan(self, thread_id: str, paths: Sequence[str]) -> None:
 '''
     remove_method = '''    def _remove(self, thread_id: str, paths: Sequence[str]) -> None:
+        agent_id = self._producer_agent_id() if hasattr(self, "_producer_agent_id") else self._agent_id
         remover = getattr(self._threads, "remove_artifacts", None)
         if remover is None:
             return
@@ -111,7 +109,7 @@ def patch_middleware(source: str) -> str:
             remover(
                 thread_id,
                 paths,
-                agent_id=self._agent_id,
+                agent_id=agent_id,
             )
         except Exception:
             logger.warning(
