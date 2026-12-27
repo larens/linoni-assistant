@@ -598,6 +598,24 @@ def patch_cron_migration_source(source: str) -> str:
     """Keep local cron failure columns when upstream rebuilds the SQLite table."""
     if "def _ensure_cron_jobs_schema(db: DatabasePool) -> None:" not in source:
         return source
+    if 'if version == 40 and db.dialect == "sqlite":' not in source:
+        run_anchor = (
+            "        # Older restored databases may lack the optional invite table even when\n"
+            "        # their schema watermark is current. Repair it before applying v26.\n"
+            "        if version == 49:\n"
+        )
+        if run_anchor not in source:
+            raise RuntimeError("cron migration run_migrations anchor not found")
+        source = source.replace(
+            run_anchor,
+            '        if version == 40 and db.dialect == "sqlite":\n'
+            "            _ensure_cron_jobs_schema(db)\n"
+            "            with db.connect() as conn:\n"
+            '                conn.execute("UPDATE _schema_version SET version = ?", (version,))\n'
+            "            continue\n"
+            + run_anchor,
+            1,
+        )
     ensure_anchor = '    _ensure_column(db, "cron_jobs", "script_path", "TEXT")\n'
     if '        "consecutive_failures",\n' not in source:
         if ensure_anchor not in source:

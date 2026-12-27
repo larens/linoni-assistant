@@ -1307,6 +1307,13 @@ class RouterPhase0Test(unittest.TestCase):
             "    \"run_lease_until\",\n"
             "    \"created_at\",\n"
             ")\n"
+            "\n"
+            "def run_migrations(db: DatabasePool) -> None:\n"
+            "    for version, path in _discover(db.dialect):\n"
+            "        # Older restored databases may lack the optional invite table even when\n"
+            "        # their schema watermark is current. Repair it before applying v26.\n"
+            "        if version == 49:\n"
+            "            continue\n"
         )
         patched = patch_cron_migration_source(source)
         self.assertEqual(patch_cron_migration_source(patched), patched)
@@ -1314,6 +1321,8 @@ class RouterPhase0Test(unittest.TestCase):
         self.assertIn('"next_retry_at"', patched)
         self.assertIn("consecutive_failures INTEGER NOT NULL DEFAULT 0", patched)
         self.assertIn("next_retry_at INTEGER", patched)
+        self.assertIn('if version == 40 and db.dialect == "sqlite":', patched)
+        self.assertIn("_ensure_cron_jobs_schema(db)", patched)
         compile(patched, "infra/db/migrate.py", "exec")
 
     def test_cron_delivery_installer_restores_legacy_cron_channel_on_103(self) -> None:
