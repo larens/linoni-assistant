@@ -1300,6 +1300,77 @@ def _patch_cron_delivery_103(source: str) -> str:
             "                model_ref=str(resolved_ref) if resolved_ref else None,\n",
             1,
         )
+    if "continuing without optional default MCP servers" not in source:
+        anchor = (
+            "        if resolved is not None and resolved.failed:\n"
+            '            raise RuntimeError(f"mcp load failed: {\', \'.join(resolved.failed)}")\n'
+            "        servers = resolved.harness if resolved is not None else []\n"
+            "        shown_servers = resolved.shown if resolved is not None else []\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("cron delivery 1.0.3 MCP failure anchor not found")
+        source = source.replace(
+            anchor,
+            "        servers = resolved.harness if resolved is not None else []\n"
+            "        shown_servers = resolved.shown if resolved is not None else []\n"
+            "        if resolved is not None and resolved.failed:\n"
+            "            if picked:\n"
+            "                raise RuntimeError(\n"
+            '                    f"mcp load failed: {\', \'.join(resolved.failed)}"\n'
+            "                )\n"
+            "            logger.warning(\n"
+            '                "CronJob %s continuing without optional default MCP servers: %s",\n'
+            "                command.cron_id,\n"
+            '                ", ".join(resolved.failed),\n'
+            "            )\n"
+            "            failed = set(resolved.failed)\n"
+            "            keep = [\n"
+            "                index\n"
+            "                for index, name in enumerate(resolved.requested)\n"
+            "                if name not in failed\n"
+            "            ]\n"
+            "            if len(servers) == len(resolved.requested):\n"
+            "                servers = [servers[index] for index in keep]\n"
+            "            if len(shown_servers) == len(resolved.requested):\n"
+            "                shown_servers = [shown_servers[index] for index in keep]\n",
+            1,
+        )
+    if "and not saw_tool_call" not in source:
+        anchor = (
+            '                outbound = strip_thinking("".join(parts)).strip()\n'
+            "                if not outbound:\n"
+            '                    raise RuntimeError("cron agent run produced no visible response")\n'
+        )
+        if anchor not in source:
+            raise RuntimeError("cron delivery 1.0.3 empty response anchor not found")
+        source = source.replace(
+            anchor,
+            '                outbound = strip_thinking("".join(parts)).strip()\n'
+            "                if not outbound and not saw_tool_call:\n"
+            '                    raise RuntimeError("cron agent run produced no visible response")\n',
+            1,
+        )
+    if "completed silently after tool activity" not in source:
+        anchor = (
+            "        await self._gateway.push_session_text(\n"
+            "            session,\n"
+            "            outbound,\n"
+            "            title_source=command.prompt,\n"
+            "        )\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("cron delivery 1.0.3 push anchor not found")
+        source = source.replace(
+            anchor,
+            "        if not outbound:\n"
+            "            logger.info(\n"
+            '                "CronJob %s completed silently after tool activity",\n'
+            "                command.cron_id,\n"
+            "            )\n"
+            "            return\n"
+            + anchor,
+            1,
+        )
     return source
 
 
@@ -1336,6 +1407,38 @@ def patch_cron_live_run_source(source: str) -> str:
             "            trace_id=(command.budget_lease.trace_id\n"
             "                      if command.budget_lease is not None else None),\n"
             "            model_ref=str(resolved_ref) if resolved_ref else None,\n",
+            1,
+        )
+    if "and not saw_tool_call" not in source:
+        anchor = (
+            '            outbound = strip_thinking("".join(parts)).strip()\n'
+            "            if not outbound:\n"
+            '                raise RuntimeError("cron agent run produced no visible response")\n'
+        )
+        if anchor not in source:
+            raise RuntimeError("cron live_run empty response anchor not found")
+        source = source.replace(
+            anchor,
+            '            outbound = strip_thinking("".join(parts)).strip()\n'
+            "            if not outbound and not saw_tool_call:\n"
+            '                raise RuntimeError("cron agent run produced no visible response")\n',
+            1,
+        )
+    if "completed silently after tool activity" not in source:
+        anchor = (
+            "    await service._gateway.push_session_text(session, outbound, title_source=command.prompt)\n"
+        )
+        if anchor not in source:
+            raise RuntimeError("cron live_run push anchor not found")
+        source = source.replace(
+            anchor,
+            "    if not outbound:\n"
+            "        logger.info(\n"
+            '            "CronJob %s completed silently after tool activity",\n'
+            "            command.cron_id,\n"
+            "        )\n"
+            '        return ""\n'
+            + anchor,
             1,
         )
     return source

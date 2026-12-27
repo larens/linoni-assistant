@@ -24,6 +24,7 @@ from octop.infra.conversation.service import (
 from install_router_phase0 import (
     patch_chat_turn_source,
     patch_cron_delivery_source,
+    patch_cron_live_run_source,
     patch_cron_migration_source,
     patch_cron_repo_source,
     patch_cron_job_source,
@@ -1593,6 +1594,104 @@ class RouterPhase0Test(unittest.TestCase):
         self.assertNotIn("apply_defaults=True", patched)
         self.assertEqual(patch_cron_delivery_source(patched), patched)
         compile(patched, "infra/cron/delivery.py", "exec")
+
+    def test_cron_delivery_103_isolates_default_mcp_and_allows_silent_tool_run(self) -> None:
+        source = (
+            "class CronDeliveryCommand:\n"
+            "    script_path: str | None = None\n"
+            "    mcp_servers: tuple[str, ...]\n"
+            "async def _bind_latest_thread(session_key):\n"
+            "    pass\n"
+            "async def deliver(self):\n"
+            "    pass\n"
+            "class CronDeliveryService:\n"
+            "    async def _deliver_agent(self, command, session):\n"
+            "        request = await self._build_agent_request(command, session)\n"
+            "        parts = []\n"
+            "        saw_tool_call = False\n"
+            "        async with trajectory:\n"
+            "            try:\n"
+            "                if True:\n"
+            "                    async for chunk in source:\n"
+            "                        tracker.observe(chunk)\n"
+            "                        usage.observe(chunk)\n"
+            "                        if traj is not None:\n"
+            "                            await traj.observe(chunk)\n"
+            '                outbound = strip_thinking("".join(parts)).strip()\n'
+            "                if not outbound:\n"
+            '                    raise RuntimeError("cron agent run produced no visible response")\n'
+            "            finally:\n"
+            "                pass\n"
+            "        if usage.usage is not None:\n"
+            "            record_turn_usage(\n"
+            "                usage=usage.usage,\n"
+            '                source="cron",\n'
+            "                model_ref=str(resolved_ref) if resolved_ref else None,\n"
+            "            )\n"
+            "        await self._gateway.push_session_text(\n"
+            "            session,\n"
+            "            outbound,\n"
+            "            title_source=command.prompt,\n"
+            "        )\n"
+            "    async def _build_agent_request(self, command, session):\n"
+            "        picked = [name.strip() for name in command.mcp_servers if name.strip()]\n"
+            "        resolved = await resolve_turn_mcp(\n"
+            "            explicit=picked or None,\n"
+            "            apply_defaults=not picked,\n"
+            "        )\n"
+            "        if resolved is not None and resolved.failed:\n"
+            '            raise RuntimeError(f"mcp load failed: {\', \'.join(resolved.failed)}")\n'
+            "        servers = resolved.harness if resolved is not None else []\n"
+            "        shown_servers = resolved.shown if resolved is not None else []\n"
+            "        return servers, shown_servers\n"
+        )
+        patched = patch_cron_delivery_source(source)
+        self.assertIn("continuing without optional default MCP servers", patched)
+        self.assertIn("if picked:", patched)
+        self.assertIn("if not outbound and not saw_tool_call:", patched)
+        self.assertIn("completed silently after tool activity", patched)
+        self.assertIn("shown_servers = [shown_servers[index] for index in keep]", patched)
+        self.assertEqual(patch_cron_delivery_source(patched), patched)
+        compile(patched, "infra/cron/delivery.py", "exec")
+
+    def test_cron_live_run_allows_silent_tool_run(self) -> None:
+        source = (
+            "async def _run_agent(service, command, session, registry, run_id, repo):\n"
+            "    parts = []\n"
+            "    saw_tool_call = False\n"
+            "    async with trajectory:\n"
+            "        try:\n"
+            "            while True:\n"
+            "                with lock:\n"
+            "                    try:\n"
+            "                        async for chunk in source:\n"
+            "                            tracker.observe(chunk)\n"
+            "                            usage.observe(chunk)\n"
+            "                            if traj is not None:\n"
+            "                                await traj.observe(chunk)\n"
+            "                    finally:\n"
+            "                        pass\n"
+            "                break\n"
+            '            outbound = strip_thinking("".join(parts)).strip()\n'
+            "            if not outbound:\n"
+            '                raise RuntimeError("cron agent run produced no visible response")\n'
+            "        finally:\n"
+            "            pass\n"
+            "    if usage.usage is not None:\n"
+            "        record_turn_usage(\n"
+            "            usage=usage.usage,\n"
+            '            source="cron",\n'
+            "            model_ref=str(resolved_ref) if resolved_ref else None,\n"
+            "        )\n"
+            "    await service._gateway.push_session_text(session, outbound, title_source=command.prompt)\n"
+            "    return outbound[:500]\n"
+        )
+        patched = patch_cron_live_run_source(source)
+        self.assertIn("if not outbound and not saw_tool_call:", patched)
+        self.assertIn("completed silently after tool activity", patched)
+        self.assertIn('        return ""\n', patched)
+        self.assertEqual(patch_cron_live_run_source(patched), patched)
+        compile(patched, "infra/cron/live_run.py", "exec")
 
 
 if __name__ == "__main__":
