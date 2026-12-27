@@ -166,6 +166,7 @@
     <string name="chat_no_messages">No messages yet.</string>
     <string name="chat_load_older">Load earlier messages</string>
     <string name="chat_reasoning">Thinking</string>
+    <string name="chat_proactive_message">Proactive message</string>
     <string name="chat_round_running">In progress</string>
     <string name="chat_round_completed">Completed</string>
     <string name="chat_round_preparing">Preparing the response</string>
@@ -701,9 +702,9 @@
     <string name="interest_monitor_entry_title">Interest monitors</string>
     <string name="interest_monitor_entry_body">Track a topic and only surface results that appeared after the previous check.</string>
     <string name="interest_monitor_title">Interest monitors</string>
-    <string name="interest_monitor_privacy">Only the topic you type is sent to Bing Search. Chats, memory, calendar, and health data are not included.</string>
+    <string name="interest_monitor_privacy">Regular topics are sent only to Bing Search; github-releases:owner/repo reads only the public Releases feed from GitHub. Chats, memory, calendar, and health data are not included.</string>
     <string name="interest_monitor_description">What do you want to keep tracking?</string>
-    <string name="interest_monitor_example">Example: OpenAI Codex Android releases and major capability changes</string>
+    <string name="interest_monitor_example">Example: important OpenAI Codex updates; for a GitHub project use github-releases:deepseek-ai/deepseek-harness</string>
     <string name="interest_monitor_morning">Morning</string>
     <string name="interest_monitor_evening">Evening</string>
     <string name="interest_monitor_twice">Twice daily</string>
@@ -1144,11 +1145,11 @@
     <string name="proactive_care_end">End</string>
     <string name="proactive_care_sources">Content sources</string>
     <string name="proactive_care_source_care">Life care</string>
-    <string name="proactive_care_source_care_desc">Follow up on recent emotional or life events.</string>
+    <string name="proactive_care_source_care_desc">Follow up on recent emotions, life events, or open loops from your conversations.</string>
     <string name="proactive_care_source_milestone">Milestones</string>
     <string name="proactive_care_source_milestone_desc">Birthdays, anniversaries, and achievement dates.</string>
     <string name="proactive_care_source_news">Tracked news</string>
-    <string name="proactive_care_source_news_desc">New changes from interest monitors, only when relevant.</string>
+    <string name="proactive_care_source_news_desc">New changes from interest monitors arrive in chat when urgent or highly relevant; ordinary updates are grouped first.</string>
     <string name="proactive_care_source_project">Project pulse</string>
     <string name="proactive_care_source_project_desc">GitHub reviews, comments, and stalled work that need a next step.</string>
     <string name="proactive_care_source_diary">Diary growth</string>

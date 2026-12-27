@@ -122,6 +122,26 @@ class CarePushRepo:
             ).fetchall()
         return {str(row[0]) for row in rows}
 
+    def list_recent_pushes(
+        self, agent_id: str, *, after_days: int = 31
+    ) -> list[dict[str, Any]]:
+        """Return recent push log rows for topic cooldown and daily limits."""
+        cutoff = int(time.time()) - max(1, after_days) * 86400
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT source_type, source_key, pushed_at FROM proactive_push_log "
+                "WHERE agent_id = ? AND pushed_at >= ? ORDER BY pushed_at DESC",
+                (agent_id, cutoff),
+            ).fetchall()
+        return [
+            {
+                "source_type": str(row[0]),
+                "source_key": str(row[1]),
+                "pushed_at": int(row[2] or 0),
+            }
+            for row in rows
+        ]
+
     def last_pushed_by_source(self, agent_id: str) -> dict[str, int]:
         with self._db.connect() as conn:
             rows = conn.execute(
@@ -148,7 +168,7 @@ class CarePushRepo:
         cutoff = int(time.time()) - max(1, lookback_hours) * 3600
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT m.monitor_id, m.query_text, e.fingerprint, e.title, e.url, "
+                "SELECT m.monitor_id, m.query_text, m.goal_id, e.card_id, e.fingerprint, e.title, e.url, "
                 "e.excerpt, e.observed_at AS first_seen_at "
                 "FROM interest_monitors m "
                 "JOIN today_web_evidence e ON e.monitor_id = m.monitor_id "
@@ -158,6 +178,49 @@ class CarePushRepo:
                 (agent_id, int(user_id), cutoff),
             ).fetchall()
         return [{key: row[key] for key in row.keys()} for row in rows]
+
+    def list_recent_conversation_messages(
+        self,
+        *,
+        agent_id: str,
+        user_id: int,
+        lookback_hours: int = 72,
+        limit: int = 16,
+    ) -> list[dict[str, Any]]:
+        """Return the latest human/assistant turns from the user's main chat."""
+        cutoff = int(time.time()) - max(1, lookback_hours) * 3600
+        with self._db.connect() as conn:
+            thread = conn.execute(
+                "SELECT thread_id, title FROM threads "
+                "WHERE agent_id = ? AND user_id = ? AND channel_type = 'dashboard' "
+                "AND last_active >= ? ORDER BY pinned DESC, last_active DESC LIMIT 1",
+                (agent_id, int(user_id), cutoff),
+            ).fetchone()
+            if thread is None:
+                return []
+            rows = conn.execute(
+                "SELECT seq, role, message_id, message_json, created_at "
+                "FROM thread_messages "
+                "WHERE thread_id = ? AND created_at >= ? "
+                "AND role IN ('human', 'user', 'ai', 'assistant') "
+                "AND COALESCE(message_id, '') NOT LIKE 'care:%' "
+                "ORDER BY seq DESC LIMIT ?",
+                (str(thread["thread_id"]), cutoff, max(1, min(40, int(limit)))),
+            ).fetchall()
+        result = [
+            {
+                "thread_id": str(thread["thread_id"]),
+                "thread_title": str(thread["title"] or "主会话"),
+                "seq": int(row["seq"]),
+                "role": str(row["role"]),
+                "message_id": row["message_id"],
+                "message_json": str(row["message_json"]),
+                "created_at": int(row["created_at"] or 0),
+            }
+            for row in rows
+        ]
+        result.reverse()
+        return result
 
     def list_recent_project_cards(
         self,

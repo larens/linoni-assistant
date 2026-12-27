@@ -77,7 +77,7 @@ AUTOMATIC = _load_automatic_module()
 
 
 class AutomaticNewsCardsTest(unittest.TestCase):
-    def test_news_keeps_one_highlight_and_aggregates_the_rest(self) -> None:
+    def test_news_uses_one_aggregate_card_per_batch(self) -> None:
         now = 1_766_000_000
         calls: list[tuple[str, dict[str, object]]] = []
 
@@ -137,19 +137,19 @@ class AutomaticNewsCardsTest(unittest.TestCase):
                 )
             )
 
-        self.assertEqual(2, len(result.cards))
-        highlight, digest = result.cards
+        self.assertEqual(1, len(result.cards))
+        card = result.cards[0]
         self.assertEqual(
-            "auto:news:"
-            + hashlib.sha256(b"https://example.com/a").hexdigest()[:20],
-            highlight.dedupe_key,
+            f"auto:news:digest:{AUTOMATIC._today_key(now)}",
+            card.dedupe_key,
         )
-        self.assertEqual(1, len(highlight.evidence))
-        self.assertIn("AI Agent 工具", highlight.why_now)
-        self.assertIn("https://example.com/a", highlight.action_prompt)
-        self.assertEqual(f"auto:news:digest:{AUTOMATIC._today_key(now)}", digest.dedupe_key)
-        self.assertIn("另外 1 条", digest.title)
-        self.assertEqual(["https://example.com/b"], [item.url for item in digest.evidence])
+        self.assertEqual(2, len(card.evidence))
+        self.assertIn("2 条变化", card.title)
+        self.assertIn("https://example.com/a", card.action_prompt)
+        self.assertEqual(
+            ["https://example.com/a", "https://example.com/b"],
+            [item.url for item in card.evidence],
+        )
         self.assertEqual([("search_news", {"query": "AI Agent 工具", "limit": 3})], calls)
 
     def test_refresh_only_archives_news_urls_missing_from_current_batch(self) -> None:

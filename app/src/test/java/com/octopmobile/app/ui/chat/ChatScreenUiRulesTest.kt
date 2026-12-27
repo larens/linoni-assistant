@@ -2,6 +2,8 @@ package com.octopmobile.app.ui.chat
 
 import com.octopmobile.app.data.db.ConversationEventEntity
 import com.octopmobile.app.data.db.ConversationTaskEntity
+import com.octopmobile.app.data.db.MessageEntity
+import com.octopmobile.app.data.db.MessageStatus
 import com.octopmobile.app.data.model.Part
 import com.octopmobile.app.data.model.PartType
 import org.junit.Assert.assertEquals
@@ -10,6 +12,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatScreenUiRulesTest {
+
+    @Test
+    fun `proactive messages stay in their own bubble`() {
+        val normal = message("assistant-1", "assistant", 1)
+        val proactive = message("care:01ABC:assistant", "assistant", 2)
+        val followUp = message("assistant-2", "assistant", 3)
+
+        val rows = buildChatRows(listOf(normal, proactive, followUp), emptyList())
+            .filterIsInstance<ChatRow.Message>()
+
+        assertEquals(listOf("assistant-1"), rows[0].entities.map { it.id })
+        assertEquals(listOf("care:01ABC:assistant"), rows[1].entities.map { it.id })
+        assertEquals(listOf("assistant-2"), rows[2].entities.map { it.id })
+        assertTrue(isProactiveMessage(proactive))
+        assertFalse(isProactiveMessage(normal))
+    }
 
     @Test
     fun `reply quote is normalized and bounded`() {
@@ -646,5 +664,18 @@ class ChatScreenUiRulesTest {
         payloadJson = payloadJson,
         usageJson = "{}",
         createdAt = seq,
+    )
+
+    private fun message(id: String, role: String, sortOrder: Long) = MessageEntity(
+        id = id,
+        threadId = "thread-1",
+        turnId = null,
+        role = role,
+        sortOrder = sortOrder,
+        partsJson = "[]",
+        status = MessageStatus.DONE,
+        errorInfo = null,
+        streamInterruptCount = 0,
+        updatedAt = sortOrder,
     )
 }

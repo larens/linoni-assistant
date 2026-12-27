@@ -41,6 +41,7 @@ class TodayPushViewModel(private val container: AppContainer) : ViewModel() {
                         socket.threadPushes.collect { push ->
                             if (push.agentId == selectedAgentId) {
                                 container.threadRepository(host, selectedAgentId).refresh()
+                                container.publishThreadPush(push)
                             }
                         }
                     }

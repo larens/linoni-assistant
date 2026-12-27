@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-def _load_pick_target_session():
+def _load_scheduler_module():
     for package in ("octop", "octop.infra", "octop.infra.users"):
         module = sys.modules.get(package)
         if module is None:
@@ -26,10 +26,11 @@ def _load_pick_target_session():
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module.pick_target_session
+    return module
 
 
-pick_target_session = _load_pick_target_session()
+SCHEDULER = _load_scheduler_module()
+pick_target_session = SCHEDULER.pick_target_session
 
 
 def _session(
@@ -93,6 +94,50 @@ class PickTargetSessionTest(unittest.TestCase):
         )
 
         self.assertIs(pick_target_session([cron]), cron)
+
+
+class TimelyCheckTest(unittest.IsolatedAsyncioTestCase):
+    async def test_timely_check_requests_timely_news_during_quiet_hours(self) -> None:
+        calls: list[dict[str, object]] = []
+
+        class Service:
+            async def run(self, agent_id: str, session_key: str, **kwargs: object) -> bool:
+                calls.append(
+                    {
+                        "agent_id": agent_id,
+                        "session_key": session_key,
+                        **kwargs,
+                    }
+                )
+                return True
+
+        class Sessions:
+            def list_by_agent(self, agent_id: str, limit: int = 20) -> list[SimpleNamespace]:
+                return [
+                    _session(
+                        "18CCXQ:dashboard:2:dm",
+                        channel_type="dashboard",
+                        user_id=2,
+                        subject_id="2",
+                    )
+                ]
+
+        scheduler = SCHEDULER.ProactiveCareScheduler(
+            care_service=Service(),
+            config_repo=object(),
+            session_repo=Sessions(),
+        )
+        cfg = SimpleNamespace(
+            enabled=True,
+            active_hours_start="09:00",
+            active_hours_end="22:00",
+        )
+        await scheduler._check_timely("18CCXQ", cfg, "UTC")
+
+        self.assertEqual(1, len(calls))
+        self.assertEqual("18CCXQ:dashboard:2:dm", calls[0]["session_key"])
+        self.assertIs(True, calls[0]["timely_only"])
+        self.assertNotIn("urgent_only", calls[0])
 
 
 if __name__ == "__main__":

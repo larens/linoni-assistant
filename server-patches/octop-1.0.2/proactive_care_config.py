@@ -32,7 +32,7 @@ class ProactiveCareConfig:
     diary_lookback_days: int = 3
     care_cooldown_hours: int = 24
     milestone_cooldown_hours: int = 24
-    news_cooldown_hours: int = 12
+    news_cooldown_hours: int = 4
     diary_cooldown_hours: int = 48
     project_cooldown_hours: int = 6
 
@@ -202,7 +202,7 @@ class ProactiveCareConfigRepo:
                         milestone_cooldown_hours=(
                             row[15] if row[15] is not None else 24
                         ),
-                        news_cooldown_hours=row[16] if row[16] is not None else 12,
+                        news_cooldown_hours=row[16] if row[16] is not None else 4,
                         diary_cooldown_hours=row[17] if row[17] is not None else 48,
                         project_cooldown_hours=(
                             row[18] if row[18] is not None else 6

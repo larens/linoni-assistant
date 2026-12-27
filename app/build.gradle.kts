@@ -42,8 +42,8 @@ android {
         applicationId = "com.octopmobile.native"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "3.1.1"
+        versionCode = 10
+        versionName = "3.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         resourceConfigurations += listOf("en", "zh")

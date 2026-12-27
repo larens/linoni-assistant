@@ -477,58 +477,31 @@ async def _load_news(
                 highlights.append((query, evidence))
                 has_highlight = True
 
-    cards: list[_Card] = []
-    for query, evidence in highlights:
-        title = evidence.title or "关注领域更新"
-        url = evidence.url or ""
-        cards.append(
-            _Card(
-                dedupe_key="auto:news:"
-                + hashlib.sha256(url.encode()).hexdigest()[:20],
-                kind="news",
-                title=title,
-                summary=evidence.excerpt or "原文已保留。",
-                why_now=(
-                    f"我把这条挑出来，是因为它落在你关注的「{query}」里，"
-                    "而且是本轮搜索结果中最值得先看的一条。"
-                ),
-                action_prompt=(
-                    f"请分析「{title}」这条更新：真正的新变化是什么、"
-                    "和我的长期关注方向有什么关系、接下来一周值不值得继续跟进。"
-                    f"原文：{url}"
-                ),
-                occurred_at=evidence.occurred_at or now,
-                evidence=(evidence,),
-                confidence=0.82,
-            )
-        )
-
-    digest_evidence = tuple(overflow[: max(0, _MAX_NEWS - len(cards))])
-    if digest_evidence:
-        titles = "；".join(item.title or "未命名动态" for item in digest_evidence)
-        cards.append(
-            _Card(
-                dedupe_key=f"auto:news:digest:{_today_key(now)}",
-                kind="news",
-                title=f"另外 {len(digest_evidence)} 条关注动态",
-                summary="其余结果已合并到一张卡里，先看共同变化，不必逐条展开。",
-                why_now=(
-                    "这些结果也和你的关注方向有关，但优先级低于单独挑出的重点，"
-                    "合并浏览即可避免 Today 被新闻流淹没。"
-                ),
-                action_prompt=(
-                    "请把这批关注动态合并分析，找出真正共同的变化、重复报道和"
-                    f"只需要留意的部分：{titles}。保留各条原文链接，不要逐条写成待办。"
-                ),
-                occurred_at=max(item.occurred_at or now for item in digest_evidence),
-                evidence=digest_evidence,
-                confidence=0.76,
-            )
-        )
-
-    if not cards:
+    evidence_items = [evidence for _, evidence in highlights] + overflow
+    evidence_items = evidence_items[:_MAX_NEWS]
+    if not evidence_items:
         return _SourceResult(cards=(), loaded=True)
-    return _SourceResult(cards=tuple(cards), loaded=True)
+    titles = "；".join(item.title or "未命名动态" for item in evidence_items[:3])
+    links = " ".join(item.url or "" for item in evidence_items[:3]).strip()
+    card = _Card(
+        dedupe_key=f"auto:news:digest:{_today_key(now)}",
+        kind="news",
+        title=f"关注动态 · {len(evidence_items)} 条变化",
+        summary=_compact(titles, 280),
+        why_now=(
+            "这些结果落在你关注的主题里，已合并成一张卡；"
+            "先从最重要的变化看起，不需要逐条展开。"
+        ),
+        action_prompt=(
+            "请把这批关注动态合并分析，找出真正共同的变化、重复报道和"
+            f"只需要留意的部分：{titles}。原文：{links}。"
+            "保留关键链接，不要逐条写成待办。"
+        ),
+        occurred_at=max(item.occurred_at or now for item in evidence_items),
+        evidence=tuple(evidence_items),
+        confidence=0.8,
+    )
+    return _SourceResult(cards=(card,), loaded=True)
 
 
 def _same_card(conn: Any, row: Any, card: _Card) -> bool:

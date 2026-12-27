@@ -32,7 +32,7 @@ from octop.infra.users.preferences import get_timezone_from_preferences_json
 
 _UTC_TZ_NAME = "UTC"
 _NO_MESSAGE_RETRY_MINUTES = 15
-_URGENT_POLL_SECONDS = 15 * 60
+_TIMELY_POLL_SECONDS = 5 * 60
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +339,7 @@ class ProactiveCareScheduler:
             timezone_name = self._resolve_tz_for_agent(agent_id)
 
             if next_trigger is None:
+                await self._check_timely(agent_id, cfg, timezone_name)
                 next_trigger = compute_next_trigger(
                     now=now,
                     active_hours_start=cfg.active_hours_start,
@@ -358,9 +359,9 @@ class ProactiveCareScheduler:
                 wait_seconds,
             )
 
-            # Wait until the next trigger time, checking only urgent signals in
-            # between. Normal batches keep their random interval; a fresh,
-            # well-evidenced urgent item can still go out within 15 minutes.
+            # Wait until the next trigger time, checking timely interest
+            # signals in between. Other sources keep their random interval;
+            # urgent or high-attention interest changes can go out promptly.
             _MIN_SLEEP_SECONDS = 60
             if wait_seconds < _MIN_SLEEP_SECONDS:
                 logger.warning(
@@ -376,11 +377,11 @@ class ProactiveCareScheduler:
                 remaining = (next_trigger - now).total_seconds()
                 if remaining <= 0:
                     break
-                await asyncio.sleep(min(remaining, _URGENT_POLL_SECONDS))
+                await asyncio.sleep(min(remaining, _TIMELY_POLL_SECONDS))
                 now = datetime.now(UTC)
                 if (next_trigger - now).total_seconds() <= 1:
                     break
-                await self._check_urgent(agent_id, cfg, timezone_name)
+                await self._check_timely(agent_id, cfg, timezone_name)
 
             # Re-check the enabled state (the agent may have been disabled during the wait)
             cfg = self._config_repo.get(agent_id)
@@ -450,20 +451,12 @@ class ProactiveCareScheduler:
             else:
                 next_trigger = None
 
-    async def _check_urgent(
+    async def _check_timely(
         self,
         agent_id: str,
         cfg: Any,
         timezone_name: str,
     ) -> None:
-        now = datetime.now(UTC)
-        if not is_in_active_hours(
-            now,
-            active_hours_start=cfg.active_hours_start,
-            active_hours_end=cfg.active_hours_end,
-            timezone_name=timezone_name,
-        ):
-            return
         sessions = self._session_repo.list_by_agent(agent_id, limit=20)
         if not sessions:
             return
@@ -474,18 +467,26 @@ class ProactiveCareScheduler:
                 target_session.session_key,
                 user_id=target_session.user_id,
                 config=cfg,
-                urgent_only=True,
+                timely_only=True,
             )
             if sent:
                 logger.info(
-                    "ProactiveCareScheduler: agent=%s urgent push sent", agent_id
+                    "ProactiveCareScheduler: agent=%s timely push sent", agent_id
                 )
         except Exception as exc:
             logger.warning(
-                "ProactiveCareScheduler: agent=%s urgent check error: %s",
+                "ProactiveCareScheduler: agent=%s timely check error: %s",
                 agent_id,
                 exc,
             )
+
+    async def _check_urgent(
+        self,
+        agent_id: str,
+        cfg: Any,
+        timezone_name: str,
+    ) -> None:
+        await self._check_timely(agent_id, cfg, timezone_name)
 
     def _resolve_tz_for_agent(self, agent_id: str) -> str:
         if self._agent_repo is None or self._user_repo is None:

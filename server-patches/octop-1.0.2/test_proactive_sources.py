@@ -2,22 +2,25 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from proactive_sources import (
     SOURCE_CARE,
     SOURCE_DIARY,
+    SOURCE_FOLLOWUP,
     SOURCE_MILESTONE,
     SOURCE_NEWS,
     SOURCE_PROJECT,
     ProactiveCandidate,
     ProactiveSourceConfig,
+    conversation_followup_candidates,
     diary_candidates,
     milestone_candidates,
     news_candidates,
     project_candidates,
     select_candidates,
+    select_timely_news,
 )
 
 
@@ -182,6 +185,74 @@ class NewsTest(unittest.TestCase):
         items = news_candidates(rows, now=NOW, lookback_hours=72)
         self.assertEqual(len(items), 1)
         self.assertFalse(items[0].urgent)
+        self.assertTrue(items[0].timely)
+
+    def test_github_release_is_timely_official_update(self) -> None:
+        rows = [
+            {
+                "monitor_id": "gh1",
+                "query_text": "github-releases:deepseek-ai/deepseek-harness",
+                "fingerprint": "fp-gh",
+                "title": "deepseek-ai/deepseek-harness Releases v0.4.0-rc.1",
+                "url": (
+                    "https://github.com/deepseek-ai/deepseek-harness/"
+                    "releases/tag/dsh-v0.4.0-rc.1"
+                ),
+                "excerpt": "本版本新增会话全文搜索、辅助模型配置等能力。",
+                "first_seen_at": int(NOW.timestamp()) - 1800,
+            }
+        ]
+        items = news_candidates(rows, now=NOW, lookback_hours=72)
+
+        self.assertEqual(1, len(items))
+        self.assertTrue(items[0].urgent)
+        self.assertTrue(items[0].timely)
+        self.assertEqual(SOURCE_NEWS, items[0].source_type)
+
+    def test_same_topic_results_are_merged_into_one_briefing(self) -> None:
+        rows = [
+            {
+                "monitor_id": "m1",
+                "query_text": "OpenAI Codex",
+                "fingerprint": "fp1",
+                "title": "OpenAI releases Codex 2",
+                "url": "https://openai.com/index/codex-2",
+                "excerpt": "A major release.",
+                "first_seen_at": int(NOW.timestamp()) - 1800,
+            },
+            {
+                "monitor_id": "m1",
+                "query_text": "OpenAI Codex",
+                "fingerprint": "fp2",
+                "title": "OpenAI releases Codex 2 update",
+                "url": "https://example.com/codex-2",
+                "excerpt": "More details.",
+                "first_seen_at": int(NOW.timestamp()) - 1200,
+            },
+        ]
+        items = news_candidates(rows, now=NOW, lookback_hours=72)
+        self.assertEqual(1, len(items))
+        self.assertTrue(items[0].urgent)
+        self.assertTrue(items[0].timely)
+        self.assertIn("同主题变化: 2 条", items[0].context)
+        self.assertIn("https://openai.com/index/codex-2", items[0].context)
+        self.assertIn("https://example.com/codex-2", items[0].context)
+
+    def test_low_value_single_result_is_not_timely(self) -> None:
+        rows = [
+            {
+                "monitor_id": "m1",
+                "query_text": "OpenAI Codex",
+                "fingerprint": "fp1",
+                "title": "Codex notes",
+                "url": "https://example.com/a",
+                "excerpt": "Some notes.",
+                "first_seen_at": int(NOW.timestamp()) - 3600,
+            }
+        ]
+        items = news_candidates(rows, now=NOW, lookback_hours=72)
+        self.assertEqual(1, len(items))
+        self.assertFalse(items[0].timely)
 
 
 class ProjectTest(unittest.TestCase):
@@ -202,6 +273,102 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(items[0].source_type, SOURCE_PROJECT)
         self.assertIn("PR", items[0].title)
         self.assertIn("不要直接改代码", items[0].context)
+        self.assertFalse(items[0].urgent)
+
+
+class ConversationFollowupTest(unittest.TestCase):
+    def _row(
+        self,
+        *,
+        seq: int,
+        role: str,
+        text: str,
+        created_at: int,
+    ):
+        return {
+            "thread_id": "thread-main",
+            "thread_title": "主会话",
+            "seq": seq,
+            "role": role,
+            "message_id": f"message-{seq}",
+            "message_json": json.dumps(
+                {"type": role, "data": {"content": text}},
+                ensure_ascii=False,
+            ),
+            "created_at": created_at,
+        }
+
+    def test_pending_action_becomes_urgent_followup(self) -> None:
+        ts = int(NOW.timestamp())
+        items = conversation_followup_candidates(
+            [
+                self._row(
+                    seq=1,
+                    role="human",
+                    text="给我链接",
+                    created_at=ts - 1200,
+                ),
+                self._row(
+                    seq=2,
+                    role="ai",
+                    text="授权链接来了，授权完成后告诉我一声。",
+                    created_at=ts - 900,
+                ),
+            ],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+
+        self.assertEqual(1, len(items))
+        self.assertEqual(SOURCE_FOLLOWUP, items[0].source_type)
+        self.assertTrue(items[0].urgent)
+        self.assertIn("授权完成后告诉我一声", items[0].context)
+
+    def test_completed_conversation_is_not_repeated(self) -> None:
+        ts = int(NOW.timestamp())
+        items = conversation_followup_candidates(
+            [
+                self._row(
+                    seq=1,
+                    role="human",
+                    text="已经处理完了吗",
+                    created_at=ts - 1200,
+                ),
+                self._row(
+                    seq=2,
+                    role="ai",
+                    text="已经处理完了，不用再操作。",
+                    created_at=ts - 900,
+                ),
+            ],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+
+        self.assertEqual([], items)
+
+    def test_open_question_is_regular_not_urgent(self) -> None:
+        ts = int(NOW.timestamp())
+        items = conversation_followup_candidates(
+            [
+                self._row(
+                    seq=1,
+                    role="human",
+                    text="帮我看看怎么安排",
+                    created_at=ts - 1200,
+                ),
+                self._row(
+                    seq=2,
+                    role="ai",
+                    text="你想先从哪个方向开始？",
+                    created_at=ts - 900,
+                ),
+            ],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+
+        self.assertEqual(1, len(items))
         self.assertFalse(items[0].urgent)
 
 
@@ -297,6 +464,220 @@ class SelectionTest(unittest.TestCase):
             now=self.now,
         )
         self.assertEqual([item.source_type for item in selected], [SOURCE_MILESTONE])
+
+
+class TimelyNewsTest(unittest.TestCase):
+    def _docs_candidate(
+        self,
+        *,
+        first_seen_offset: int = 1800,
+        monitor_id: str = "m1",
+        query: str = "AI tools",
+        fingerprint: str = "fp1",
+    ) -> ProactiveCandidate:
+        rows = [
+            {
+                "monitor_id": monitor_id,
+                "query_text": query,
+                "fingerprint": fingerprint,
+                "title": "OpenAI 更新 API 文档示例",
+                "url": "https://platform.openai.com/docs/changelog",
+                "excerpt": "Docs update.",
+                "first_seen_at": int(NOW.timestamp()) - first_seen_offset,
+            }
+        ]
+        return news_candidates(rows, now=NOW, lookback_hours=72)[0]
+
+    def test_normal_briefing_waits_for_short_batch_window(self) -> None:
+        candidate = self._docs_candidate(first_seen_offset=300)
+        selected = select_timely_news(
+            [candidate],
+            config=ProactiveSourceConfig(),
+            pushed_keys=set(),
+            recent_pushes=[],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+        self.assertEqual([], selected)
+        later = NOW + timedelta(minutes=6)
+        selected = select_timely_news(
+            [candidate],
+            config=ProactiveSourceConfig(),
+            pushed_keys=set(),
+            recent_pushes=[],
+            now=later,
+            timezone_name="Asia/Shanghai",
+        )
+        self.assertEqual([candidate.source_key], [item.source_key for item in selected])
+
+    def test_normal_briefing_respects_active_hours(self) -> None:
+        candidate = self._docs_candidate()
+        selected = select_timely_news(
+            [candidate],
+            config=ProactiveSourceConfig(),
+            pushed_keys=set(),
+            recent_pushes=[],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+            active_hours_start="12:00",
+            active_hours_end="22:00",
+        )
+        self.assertEqual([], selected)
+
+    def test_urgent_briefing_bypasses_quiet_hours_and_batch_delay(self) -> None:
+        rows = [
+            {
+                "monitor_id": "m1",
+                "query_text": "AI releases",
+                "fingerprint": "fp1",
+                "title": "OpenAI releases Codex 2",
+                "url": "https://openai.com/index/codex-2",
+                "excerpt": "A major release.",
+                "first_seen_at": int(NOW.timestamp()) - 60,
+            },
+            {
+                "monitor_id": "m1",
+                "query_text": "AI releases",
+                "fingerprint": "fp2",
+                "title": "OpenAI releases Codex 2 update",
+                "url": "https://example.com/codex-2",
+                "excerpt": "Coverage of the release.",
+                "first_seen_at": int(NOW.timestamp()) - 30,
+            },
+        ]
+        candidates = news_candidates(rows, now=NOW, lookback_hours=72)
+        selected = select_timely_news(
+            candidates,
+            config=ProactiveSourceConfig(),
+            pushed_keys=set(),
+            recent_pushes=[],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+            active_hours_start="12:00",
+            active_hours_end="22:00",
+        )
+        self.assertEqual(1, len(selected))
+        self.assertTrue(selected[0].urgent)
+
+    def test_recent_push_blocks_urgent_within_min_interval(self) -> None:
+        rows = [
+            {
+                "monitor_id": "m1",
+                "query_text": "AI releases",
+                "fingerprint": "fp1",
+                "title": "OpenAI releases Codex 2",
+                "url": "https://openai.com/index/codex-2",
+                "excerpt": "A major release.",
+                "first_seen_at": int(NOW.timestamp()) - 60,
+            },
+            {
+                "monitor_id": "m1",
+                "query_text": "AI releases",
+                "fingerprint": "fp2",
+                "title": "OpenAI releases Codex 2 update",
+                "url": "https://example.com/codex-2",
+                "excerpt": "Coverage of the release.",
+                "first_seen_at": int(NOW.timestamp()) - 30,
+            },
+        ]
+        candidates = news_candidates(rows, now=NOW, lookback_hours=72)
+        selected = select_timely_news(
+            candidates,
+            config=ProactiveSourceConfig(),
+            pushed_keys=set(),
+            recent_pushes=[
+                {
+                    "source_type": SOURCE_NEWS,
+                    "source_key": "news:normal:other:batch",
+                    "pushed_at": int(NOW.timestamp()) - 600,
+                }
+            ],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+        self.assertEqual([], selected)
+
+    def test_same_topic_cooldown_blocks_normal_briefing(self) -> None:
+        candidate = self._docs_candidate()
+        selected = select_timely_news(
+            [candidate],
+            config=ProactiveSourceConfig(news_cooldown_hours=4),
+            pushed_keys=set(),
+            recent_pushes=[
+                {
+                    "source_type": SOURCE_NEWS,
+                    "source_key": f"news:normal:{candidate.topic_key}:older",
+                    "pushed_at": int(NOW.timestamp()) - 2 * 3600,
+                }
+            ],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+        self.assertEqual([], selected)
+
+    def test_daily_limit_blocks_more_news_messages(self) -> None:
+        candidate = self._docs_candidate()
+        pushes = [
+            {
+                "source_type": SOURCE_NEWS,
+                "source_key": f"news:normal:topic{index}:batch{index}",
+                "pushed_at": int(NOW.timestamp()) - 3600 - index * 600,
+            }
+            for index in range(5)
+        ]
+        selected = select_timely_news(
+            [candidate],
+            config=ProactiveSourceConfig(),
+            pushed_keys=set(),
+            recent_pushes=pushes,
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+        self.assertEqual([], selected)
+
+    def test_urgent_conversation_followup_can_use_timely_channel(self) -> None:
+        ts = int(NOW.timestamp())
+        rows = [
+            {
+                "thread_id": "thread-main",
+                "thread_title": "主会话",
+                "seq": 1,
+                "role": "human",
+                "message_json": json.dumps(
+                    {"data": {"content": "帮我发一下"}},
+                    ensure_ascii=False,
+                ),
+                "created_at": ts - 600,
+            },
+            {
+                "thread_id": "thread-main",
+                "thread_title": "主会话",
+                "seq": 2,
+                "role": "ai",
+                "message_json": json.dumps(
+                    {"data": {"content": "完成后告诉我一声。"}},
+                    ensure_ascii=False,
+                ),
+                "created_at": ts - 300,
+            },
+        ]
+        candidates = conversation_followup_candidates(
+            rows,
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+        )
+        selected = select_timely_news(
+            candidates,
+            config=ProactiveSourceConfig(),
+            pushed_keys=set(),
+            recent_pushes=[],
+            now=NOW,
+            timezone_name="Asia/Shanghai",
+            active_hours_start="12:00",
+            active_hours_end="22:00",
+        )
+
+        self.assertEqual([SOURCE_FOLLOWUP], [item.source_type for item in selected])
 
 
 if __name__ == "__main__":

@@ -358,6 +358,18 @@ class ChatViewModel(
             // 派工卡片改派用的专家列表：一次只读请求，失败就当没有可改派对象，不打扰用户。
             launch { loadAssignableAgents(instanceHost) }
             launch { loadModels(instanceHost, threadRepo) }
+            launch {
+                container.threadPushEvents.collect { push ->
+                    if (
+                        push.agentId == agentId &&
+                        push.threadId == threadId &&
+                        !_turnActive.value &&
+                        firstPageLoaded
+                    ) {
+                        refreshLatestPageSilently()
+                    }
+                }
+            }
 
             // 永不返回：连接 + 订阅 + 持续消费事件
             launch { repo.run() }

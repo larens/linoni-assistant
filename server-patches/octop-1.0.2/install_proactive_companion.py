@@ -107,6 +107,8 @@ def _copy_migrations(site: Path, backup: Path) -> None:
         "043_interest_fetch_interval.pg.sql",
         "044_proactive_project_source.sql",
         "044_proactive_project_source.pg.sql",
+        "045_news_cooldown_default.sql",
+        "045_news_cooldown_default.pg.sql",
     ):
         source = Path(__file__).with_name(name)
         if not source.exists():

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import logging
+import re
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
@@ -24,6 +26,9 @@ _MAX_RESULTS = 10
 _MAX_RESULTS_PER_RUN = 3
 _MAX_PROMPT_EVIDENCE = 30
 _MAX_FEEDBACK_BACKOFF_DAYS = 30
+_GITHUB_RELEASES_PREFIX = "github-releases:"
+_GITHUB_RELEASES_POLL_SECONDS = 5 * 60
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FEEDBACK_BACKOFF_BASE_DAYS = {
     "too_frequent": 3,
     "irrelevant": 7,
@@ -101,6 +106,70 @@ async def search_bing_rss(query: str) -> list[SearchResult]:
                 url=_normalize_url(url)[:2000],
                 excerpt=excerpt,
                 published_at=_published_at(item.findtext("pubDate")),
+                fingerprint=_fingerprint(title, url),
+            )
+        )
+    return results
+
+
+def github_releases_repo(query: str) -> str | None:
+    text = str(query or "").strip()
+    if not text.lower().startswith(_GITHUB_RELEASES_PREFIX):
+        return None
+    repo = text[len(_GITHUB_RELEASES_PREFIX) :].strip().strip("/")
+    return repo if _GITHUB_REPO_RE.fullmatch(repo) else None
+
+
+def _atom_timestamp(value: str | None) -> int | None:
+    if not value:
+        return None
+    try:
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return None
+
+
+def _html_text(value: str | None) -> str:
+    text = re.sub(r"<[^>]+>", " ", html.unescape(str(value or "")))
+    return " ".join(text.split())
+
+
+async def search_github_releases(repo: str) -> list[SearchResult]:
+    """Read a repository's public Releases Atom feed without requiring a token."""
+    async with httpx.AsyncClient(
+        timeout=_TIMEOUT_SECONDS,
+        follow_redirects=True,
+        headers={"User-Agent": _USER_AGENT},
+    ) as client:
+        response = await client.get(
+            f"https://github.com/{repo}/releases.atom"
+        )
+        response.raise_for_status()
+    root = ET.fromstring(response.content)
+    ns = {"atom": "http://www.w3.org/2005/Atom"}
+    results: list[SearchResult] = []
+    for entry in root.findall("atom:entry", ns)[:_MAX_RESULTS]:
+        version = (entry.findtext("atom:title", default="", namespaces=ns) or "").strip()
+        url = ""
+        for link in entry.findall("atom:link", ns):
+            href = str(link.attrib.get("href") or "").strip()
+            if href and (link.attrib.get("rel") == "alternate" or not url):
+                url = href
+        if not version or not url:
+            continue
+        excerpt = _html_text(
+            entry.findtext("atom:content", default="", namespaces=ns)
+        )[:500]
+        title = f"{repo} Releases {version}"[:300]
+        results.append(
+            SearchResult(
+                title=title,
+                url=_normalize_url(url)[:2000],
+                excerpt=excerpt,
+                published_at=_atom_timestamp(
+                    entry.findtext("atom:updated", namespaces=ns)
+                    or entry.findtext("atom:published", namespaces=ns)
+                ),
                 fingerprint=_fingerprint(title, url),
             )
         )
@@ -189,14 +258,22 @@ class InterestMonitorService:
             now = int(time.time())
             schedule = str(row["schedule"])
             following = next_run_at(schedule, now=now, timezone_name=self._timezone_name)
+            github_repo = github_releases_repo(str(row["query_text"]))
             try:
                 fetch_interval = int(row["fetch_interval_minutes"] or 0)
             except (KeyError, IndexError, TypeError, ValueError):
                 fetch_interval = 0
-            if fetch_interval >= 30:
+            if schedule != "manual" and github_repo is not None:
+                following = now + _GITHUB_RELEASES_POLL_SECONDS
+            elif fetch_interval >= 30:
                 following = now + fetch_interval * 60
             try:
-                searched = await self._search(str(row["query_text"]))
+                source_query = str(row["query_text"])
+                searched = (
+                    await search_github_releases(github_repo)
+                    if github_repo is not None
+                    else await self._search(source_query)
+                )
             except Exception as exc:
                 message = str(exc).strip()[:500] or exc.__class__.__name__
                 with self._db.transaction() as conn:
@@ -264,8 +341,7 @@ class InterestMonitorService:
         except ZoneInfoNotFoundError:
             zone = ZoneInfo("UTC")
         local_now = datetime.fromtimestamp(now, tz=zone)
-        window = "manual" if manual else ("morning" if local_now.hour < 14 else "evening")
-        return local_now.date().isoformat(), window
+        return local_now.date().isoformat(), "daily"
 
     def _publish_briefing(
         self,
@@ -289,6 +365,17 @@ class InterestMonitorService:
             ") VALUES (?, ?, ?, ?, 'research', '', '', '', 0.75, 'unread', ?, NULL, '', ?, ?, ?) "
             "ON CONFLICT(agent_id, dedupe_key) DO NOTHING",
             (agent_id, card_id, int(row["user_id"]), dedupe_key, now, now, now, row["goal_id"]),
+        )
+        conn.execute(
+            "UPDATE today_cards SET lifecycle = 'dismissed', updated_at = ? "
+            "WHERE agent_id = ? AND dedupe_key LIKE ? AND dedupe_key != ? "
+            "AND lifecycle != 'dismissed'",
+            (
+                now,
+                agent_id,
+                f"briefing:{local_date}:%:{goal_id}",
+                dedupe_key,
+            ),
         )
         for result in results:
             conn.execute(
@@ -329,7 +416,12 @@ class InterestMonitorService:
         goal_title = next((str(item["goal_title"]) for item in rows if item["goal_title"] is not None), None)
         goal_review_at = next((int(item["goal_review_at"]) for item in rows if item["goal_review_at"] is not None), None)
         needs_review = goal_review_at is not None and goal_review_at <= now
-        label = {"morning": "晨间", "evening": "晚间", "manual": "即时"}.get(window, "兴趣")
+        label = {
+            "morning": "晨间",
+            "evening": "晚间",
+            "manual": "即时",
+            "daily": "今日",
+        }.get(window, "兴趣")
         titles = [str(item["title"]) for item in rows]
         summary = "；".join(titles[:3])
         if len(titles) > 3:

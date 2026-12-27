@@ -20,7 +20,7 @@ data class ProactiveCareDto(
     @SerialName("diary_lookback_days") val diaryLookbackDays: Int = 3,
     @SerialName("care_cooldown_hours") val careCooldownHours: Int = 24,
     @SerialName("milestone_cooldown_hours") val milestoneCooldownHours: Int = 24,
-    @SerialName("news_cooldown_hours") val newsCooldownHours: Int = 12,
+    @SerialName("news_cooldown_hours") val newsCooldownHours: Int = 4,
     @SerialName("diary_cooldown_hours") val diaryCooldownHours: Int = 48,
     @SerialName("project_cooldown_hours") val projectCooldownHours: Int = 6,
 )

@@ -24,6 +24,10 @@ import com.octopmobile.app.data.repo.TodayGoalRepository
 import com.octopmobile.app.data.settings.SettingsPreferences
 import com.octopmobile.app.data.ws.ChatSocket
 import com.octopmobile.app.data.ws.DashboardNotificationSocket
+import com.octopmobile.app.data.ws.ThreadPush
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.util.UUID
@@ -60,6 +64,12 @@ class AppContainer(context: Context) {
 
     val prefs: AppPrefs = AppPrefs(appContext)
     val settings: SettingsPreferences = SettingsPreferences(appContext)
+
+    private val _threadPushEvents = MutableSharedFlow<ThreadPush>(extraBufferCapacity = 16)
+    val threadPushEvents: SharedFlow<ThreadPush> = _threadPushEvents.asSharedFlow()
+    fun publishThreadPush(event: ThreadPush) {
+        _threadPushEvents.tryEmit(event)
+    }
 
     /** 令牌与实例归属（docs/spec.md §15）。 */
     val securePrefs: SecurePrefs = SecurePrefs(appContext)

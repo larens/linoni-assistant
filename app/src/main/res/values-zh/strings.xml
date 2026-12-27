@@ -166,6 +166,7 @@
     <string name="chat_no_messages">还没有消息。</string>
     <string name="chat_load_older">加载更早的消息</string>
     <string name="chat_reasoning">思考过程</string>
+    <string name="chat_proactive_message">主动消息</string>
     <string name="chat_round_running">进行中</string>
     <string name="chat_round_completed">已完成</string>
     <string name="chat_round_preparing">正在准备回复</string>
@@ -701,9 +702,9 @@
     <string name="interest_monitor_entry_title">兴趣监控</string>
     <string name="interest_monitor_entry_body">持续关注一个主题，只把上次检查后新出现的结果放进 Today。</string>
     <string name="interest_monitor_title">兴趣监控</string>
-    <string name="interest_monitor_privacy">只把你填写的主题发送给 Bing 搜索，不会携带聊天、记忆、日历或健康数据。</string>
+    <string name="interest_monitor_privacy">普通主题只发送给 Bing 搜索；填写 github-releases:owner/repo 时只向 GitHub 读取公开 Release。不会携带聊天、记忆、日历或健康数据。</string>
     <string name="interest_monitor_description">你想持续关注什么？</string>
-    <string name="interest_monitor_example">例如：OpenAI Codex Android 版本发布和重要能力变化</string>
+    <string name="interest_monitor_example">例如：OpenAI Codex 重要更新；指定 GitHub 项目可写 github-releases:deepseek-ai/deepseek-harness</string>
     <string name="interest_monitor_morning">晨间</string>
     <string name="interest_monitor_evening">晚间</string>
     <string name="interest_monitor_twice">早晚</string>
@@ -1144,11 +1145,11 @@
     <string name="proactive_care_end">结束</string>
     <string name="proactive_care_sources">内容来源</string>
     <string name="proactive_care_source_care">生活关心</string>
-    <string name="proactive_care_source_care_desc">从最近的情绪和生活片段里找值得跟进的事。</string>
+    <string name="proactive_care_source_care_desc">从最近的情绪、生活片段和对话里的未闭环事项中，找值得跟进的事。</string>
     <string name="proactive_care_source_milestone">里程碑</string>
     <string name="proactive_care_source_milestone_desc">生日、纪念日、成就日等提前提醒。</string>
     <string name="proactive_care_source_news">关注新闻</string>
-    <string name="proactive_care_source_news_desc">兴趣监控发现的新变化，只在确实相关时推送。</string>
+    <string name="proactive_care_source_news_desc">兴趣监控发现的新变化会按紧急和关注度及时发到会话；普通变化先聚合同主题。</string>
     <string name="proactive_care_source_project">项目推进</string>
     <string name="proactive_care_source_project_desc">GitHub 上的待评审、评论和停滞项，提醒我推进未完成工作。</string>
     <string name="proactive_care_source_diary">日记成长</string>

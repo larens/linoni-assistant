@@ -215,6 +215,10 @@ Health Connect 事件当前包括 `health.steps_30d`、`health.sleep_session`、
 
 主动消息优先投递到用户的主 dashboard 会话，而不是最近运行过的 cron / worker 会话。服务端应把留言写成具体、自然、像熟人主动开口的一段话：先说明为什么此时想起这件事，允许只分享一个观察或问题，不要求每次都有待办；如果确实需要行动，只给一个明确的下一步。
 
+兴趣简报不受固定早晚窗口限制：调度器每 5 分钟评估兴趣监控的新证据，高紧急（官方/多源确认且涉及故障、安全、截止、重大发布或价格变化等）可绕过活跃时段与普通冷却立即发到主会话，但仍遵守 30 分钟最小间隔和每日 5 条上限；普通高相关变化等待 10 分钟聚合同主题后发送，并按主题冷却（默认 4 小时，随主动消息频率设置变化）。低价值结果只更新 Today。Today 的自动新闻与每个目标的兴趣简报都合并为聚合卡，避免同批变化产生多张卡。
+
+兴趣监控主题支持 `github-releases:owner/repo`，直接读取该项目的 GitHub Releases Atom 源，官方 Release 视为高紧急变化。除关注主题外，服务端还会检查主会话最近 72 小时对话中未闭环的承诺、待回复问题和用户近期计划，作为低一档的对话跟进候选；已完成事项不重复追问，且与兴趣简报共用最小间隔、每日上限与每日去重。
+
 移动事件除日历、健康与分享外，还允许 `android_alarm_timer`、`android_usage_stats`、`android_contacts`、`android_files`、`android_location`、`android_notifications`、`android_sms`。这些来源沿用同一幂等入库和加密 outbox，不自动生成 Today 卡；位置事件使用 `private_location` 隐私级别。具体采集范围见 [`connect-apps.md`](connect-apps.md)。
 
 Agent 通过内置受限工具 `today_card_publish` 发布卡片，不解析会话自由文本。工具要求稳定 `dedupe_key`、非空标题/摘要/`why_now`/`action_prompt`、至少一条可检查证据和 A0-A4 风险等级，并校验 Agent、用户与可选目标归属。证据支持三类：`mobile_event` 必须引用当前用户已入库的 `event_id`，`web` 必须提供 http(s) URL，`conversation` 必须引用同一 Agent、同一用户的真实 `thread_id`。同一 `dedupe_key` 更新原卡而不新增重复卡；已归档卡片不会因重复发布被重新唤醒。

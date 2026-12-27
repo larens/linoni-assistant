@@ -61,9 +61,9 @@ private enum class FrequencyPreset(
     val diaryCooldown: Int,
     val projectCooldown: Int,
 ) {
-    LOW(24, 48, 48, 48, 24, 72, 24),
-    STANDARD(12, 24, 24, 24, 12, 48, 6),
-    HIGH(2, 6, 4, 4, 2, 12, 2),
+    LOW(24, 48, 48, 48, 12, 72, 24),
+    STANDARD(12, 24, 24, 24, 4, 48, 6),
+    HIGH(2, 6, 4, 4, 1, 12, 2),
 }
 
 private fun presetFor(minHours: Int): FrequencyPreset = when {

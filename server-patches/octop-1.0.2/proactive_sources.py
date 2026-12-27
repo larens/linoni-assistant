@@ -14,10 +14,11 @@ recent sources, then rank by priority. The LLM only writes the final wording.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as clock_time, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -26,10 +27,17 @@ SOURCE_MILESTONE = "milestone"
 SOURCE_NEWS = "news"
 SOURCE_DIARY = "diary"
 SOURCE_PROJECT = "project"
+SOURCE_FOLLOWUP = "followup"
+
+NEWS_DAILY_LIMIT = 5
+NEWS_MIN_INTERVAL_MINUTES = 30
+NEWS_BATCH_DELAY_MINUTES = 10
+NEWS_TIMELY_IMPORTANCE = 4.0
 
 _SOURCE_ORDER = {
     SOURCE_PROJECT: 5,
     SOURCE_MILESTONE: 4,
+    SOURCE_FOLLOWUP: 3,
     SOURCE_NEWS: 3,
     SOURCE_CARE: 2,
     SOURCE_DIARY: 1,
@@ -44,6 +52,7 @@ _OFFICIAL_DOMAIN_HINTS = (
     "googleblog.com",
     "blog.google",
     "github.blog",
+    "github.com",
     "microsoft.com",
     "meta.com",
     "tencent.com",
@@ -91,6 +100,42 @@ _RELEASE_TERMS = (
     "acquisition",
 )
 
+_FOLLOWUP_ACTION_TERMS = (
+    "完成后告诉我",
+    "完成后跟我说",
+    "好了告诉我",
+    "告诉我一声",
+    "确认后告诉我",
+    "发给我",
+    "发我",
+    "等你",
+    "提醒我",
+    "下一步",
+    "待办",
+    "截止",
+    "finished",
+    "when done",
+    "let me know",
+    "send me",
+    "remind me",
+    "follow up",
+    "next step",
+    "deadline",
+)
+_FOLLOWUP_FUTURE_TERMS = (
+    "我明天",
+    "我今晚",
+    "我待会",
+    "我等会",
+    "我稍后",
+    "回头我",
+    "我准备",
+    "我打算",
+    "tomorrow",
+    "tonight",
+    "later",
+)
+
 
 @dataclass(frozen=True)
 class ProactiveSourceConfig:
@@ -104,13 +149,14 @@ class ProactiveSourceConfig:
     diary_lookback_days: int = 3
     care_cooldown_hours: int = 24
     milestone_cooldown_hours: int = 24
-    news_cooldown_hours: int = 12
+    news_cooldown_hours: int = 4
     diary_cooldown_hours: int = 48
     project_cooldown_hours: int = 6
 
     def enabled(self, source_type: str) -> bool:
         return {
             SOURCE_CARE: self.care_enabled,
+            SOURCE_FOLLOWUP: self.care_enabled,
             SOURCE_MILESTONE: self.milestone_enabled,
             SOURCE_NEWS: self.news_enabled,
             SOURCE_DIARY: self.diary_enabled,
@@ -120,6 +166,7 @@ class ProactiveSourceConfig:
     def cooldown_hours(self, source_type: str) -> int:
         return {
             SOURCE_CARE: self.care_cooldown_hours,
+            SOURCE_FOLLOWUP: self.care_cooldown_hours,
             SOURCE_MILESTONE: self.milestone_cooldown_hours,
             SOURCE_NEWS: self.news_cooldown_hours,
             SOURCE_DIARY: self.diary_cooldown_hours,
@@ -139,6 +186,8 @@ class ProactiveCandidate:
     urgency: float = 0.0
     evidence: float = 0.0
     urgent: bool = False
+    timely: bool = True
+    topic_key: str = ""
 
 
 def _resolve_timezone(name: str) -> ZoneInfo:
@@ -343,21 +392,150 @@ def diary_candidates(
     return out
 
 
+def _conversation_message_text(raw: Any, limit: int = 420) -> str:
+    try:
+        payload = json.loads(str(raw or ""))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, Mapping):
+        return ""
+    data = payload.get("data")
+    content = data.get("content") if isinstance(data, Mapping) else payload.get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        pieces: list[str] = []
+        for block in content:
+            if isinstance(block, Mapping):
+                if str(block.get("type") or "text") == "text":
+                    pieces.append(str(block.get("text") or ""))
+            elif block is not None:
+                pieces.append(str(block))
+        text = "\n".join(piece for piece in pieces if piece.strip())
+    else:
+        return ""
+    return _clip(text, limit)
+
+
+def conversation_followup_candidates(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    now: datetime,
+    timezone_name: str = "Asia/Shanghai",
+    lookback_hours: int = 72,
+) -> list[ProactiveCandidate]:
+    """Find recently discussed open loops that are worth following up in chat."""
+    cutoff = int(now.timestamp()) - max(1, lookback_hours) * 3600
+    grouped: dict[str, list[tuple[int, str, str, int]]] = {}
+    titles: dict[str, str] = {}
+    for row in rows:
+        thread_id = str(row.get("thread_id") or "").strip()
+        if not thread_id:
+            continue
+        role = str(row.get("role") or "").strip().lower()
+        if role in {"human", "user"}:
+            speaker = "用户"
+        elif role in {"ai", "assistant"}:
+            speaker = "助理"
+        else:
+            continue
+        created_at = int(row.get("created_at") or 0)
+        if created_at < cutoff:
+            continue
+        text = _conversation_message_text(row.get("message_json"))
+        if not text:
+            continue
+        seq = int(row.get("seq") or 0)
+        grouped.setdefault(thread_id, []).append((seq, speaker, text, created_at))
+        titles[thread_id] = _clip(row.get("thread_title") or row.get("title") or "主会话", 60)
+
+    zone = _resolve_timezone(timezone_name)
+    out: list[ProactiveCandidate] = []
+    for thread_id, messages in grouped.items():
+        messages.sort(key=lambda item: (item[0], item[3]))
+        if not any(speaker == "用户" for _, speaker, _, _ in messages):
+            continue
+        if not any(speaker == "助理" for _, speaker, _, _ in messages):
+            continue
+        if messages[-1][1] != "助理":
+            continue
+
+        recent = messages[-10:]
+        recent_text = "\n".join(text for _, _, text, _ in recent[-4:]).lower()
+        user_text = "\n".join(
+            text for _, speaker, text, _ in recent[-4:] if speaker == "用户"
+        ).lower()
+        assistant_text = messages[-1][2]
+        has_action = any(term in recent_text for term in _FOLLOWUP_ACTION_TERMS)
+        has_future_plan = any(term in user_text for term in _FOLLOWUP_FUTURE_TERMS)
+        has_question = "?" in assistant_text or "？" in assistant_text
+        if not (has_action or has_future_plan or has_question):
+            continue
+
+        latest_human = next(
+            (item for item in reversed(messages) if item[1] == "用户"),
+            None,
+        )
+        if latest_human is None:
+            continue
+        _, _, latest_human_text, latest_human_at = latest_human
+        anchor = hashlib.sha1(
+            f"{latest_human_at}:{latest_human_text}".encode()
+        ).hexdigest()[:10]
+        urgent = has_action or any(
+            term in recent_text
+            for term in ("截止", "deadline", "今晚", "明天", "urgent", "尽快")
+        )
+        urgency = 5.0 if urgent else 4.5
+        lines = [
+            f"会话: {titles.get(thread_id, '主会话')}",
+            "最近对话（按时间顺序）:",
+        ]
+        for _, speaker, text, created_at in recent:
+            local_time = datetime.fromtimestamp(created_at, tz=UTC).astimezone(zone)
+            lines.append(
+                f"[{local_time.strftime('%m-%d %H:%M')} {speaker}] {text}"
+            )
+        if has_action:
+            lines.append("识别到明确未闭环动作：对话中有承诺、等待回复或后续步骤。")
+        elif has_future_plan:
+            lines.append("识别到用户近期计划：可以跟进这件事是否已经推进。")
+        else:
+            lines.append("识别到助理刚刚提出一个具体问题，尚未收到用户回答。")
+
+        out.append(
+            ProactiveCandidate(
+                source_type=SOURCE_FOLLOWUP,
+                source_key=f"conversation:{thread_id}:{latest_human_at}:{anchor}",
+                title=f"跟进近期对话 · {_clip(latest_human_text, 36)}",
+                context="\n".join(lines),
+                priority=68.0 + (8.0 if urgent else 0.0) + min(4.0, len(recent) * 0.25),
+                occurred_at=datetime.fromtimestamp(messages[-1][3], tz=UTC),
+                importance=5.0,
+                urgency=urgency,
+                evidence=1.0,
+                urgent=urgent,
+                timely=urgent,
+            )
+        )
+    return out
+
+
 def news_candidates(
     rows: Iterable[Mapping[str, Any]],
     *,
     now: datetime,
     lookback_hours: int = 72,
 ) -> list[ProactiveCandidate]:
-    """Return new interest-monitor results within the lookback window."""
+    """Return one candidate per interest topic, combining same-topic results."""
     row_list = list(rows)
     title_terms = [
         _news_title_terms(str(row.get("title") or "")) for row in row_list
     ]
     domains = [_news_domain(str(row.get("url") or "")) for row in row_list]
     cutoff = int(now.timestamp()) - max(1, lookback_hours) * 3600
-    out: list[ProactiveCandidate] = []
     seen_urls: set[str] = set()
+    grouped: dict[str, dict[str, Any]] = {}
     for index, row in enumerate(row_list):
         first_seen = int(row.get("first_seen_at") or 0)
         if first_seen < cutoff:
@@ -419,37 +597,104 @@ def news_candidates(
             + (0.6 if severe else 0.0)
             + freshness * 0.8,
         )
-        context = "\n".join(
-            line
-            for line in [
-                f"关注主题: {query}",
-                f"标题: {title}",
-                f"摘要: {excerpt}",
-                f"链接: {url}",
-                f"证据强度: {evidence:.1f}/5（{len(source_domains)} 个来源）",
-                f"重要度: {importance:.1f}/10",
-                f"紧急度: {urgency:.1f}/10",
-            ]
-            if line.strip()
+        topic_label = " ".join(query.lower().split()) or monitor_id
+        topic_key = hashlib.sha1(topic_label.encode()).hexdigest()[:12]
+        bucket = grouped.setdefault(
+            topic_key,
+            {
+                "topic_key": topic_key,
+                "query": query or monitor_id,
+                "items": [],
+                "goal_id": str(row.get("goal_id") or ""),
+                "has_today_card": bool(row.get("card_id")),
+            },
         )
+        bucket["goal_id"] = bucket["goal_id"] or str(row.get("goal_id") or "")
+        bucket["has_today_card"] = bucket["has_today_card"] or bool(
+            row.get("card_id")
+        )
+        bucket["items"].append(
+            {
+                "title": title,
+                "excerpt": excerpt,
+                "url": url,
+                "fingerprint": fingerprint,
+                "first_seen": first_seen,
+                "evidence": evidence,
+                "importance": importance,
+                "urgency": urgency,
+                "domain_count": len(source_domains),
+                "urgent": urgency >= 5.0 and evidence >= 2.0,
+            }
+        )
+
+    out: list[ProactiveCandidate] = []
+    for topic_key, bucket in grouped.items():
+        items = sorted(
+            bucket["items"],
+            key=lambda item: (
+                item["first_seen"],
+                item["urgent"],
+                item["urgency"],
+                item["importance"],
+            ),
+            reverse=True,
+        )
+        top = items[0]
+        urgent = any(item["urgent"] for item in items)
+        newest_seen = max(item["first_seen"] for item in items)
+        evidence = max(item["evidence"] for item in items)
+        importance = max(item["importance"] for item in items)
+        urgency = max(item["urgency"] for item in items)
+        timely = bool(
+            urgent or len(items) >= 2 or importance >= NEWS_TIMELY_IMPORTANCE
+        )
+        context_lines = [
+            f"关注主题: {bucket['query']}",
+            f"同主题变化: {len(items)} 条",
+        ]
+        if bucket["goal_id"]:
+            context_lines.append(f"关联目标: {bucket['goal_id']}")
+        if bucket["has_today_card"]:
+            context_lines.append("Today: 同批变化已聚合为一张卡，详细证据留在 Today。")
+        for item_index, item in enumerate(items[:3], 1):
+            context_lines.extend(
+                [
+                    f"{item_index}. 标题: {item['title']}",
+                    f"   摘要: {item['excerpt']}",
+                    f"   链接: {item['url']}",
+                    (
+                        f"   判断: 重要度 {item['importance']:.1f}/10，"
+                        f"紧急度 {item['urgency']:.1f}/10，"
+                        f"证据 {item['evidence']:.1f}/5（{item['domain_count']} 个来源）"
+                    ),
+                ]
+            )
+        if len(items) > 3:
+            context_lines.append(f"另有 {len(items) - 3} 条同主题变化已合并到 Today。")
+        fingerprint_set = "|".join(sorted(item["fingerprint"] for item in items))
+        batch_hash = hashlib.sha1(fingerprint_set.encode()).hexdigest()[:12]
+        mode = "urgent" if urgent else "normal"
         out.append(
             ProactiveCandidate(
                 source_type=SOURCE_NEWS,
-                source_key=f"news:{monitor_id}:{fingerprint}",
-                title=title,
-                context=context,
+                source_key=f"news:{mode}:{topic_key}:{batch_hash}",
+                title=top["title"],
+                context="\n".join(context_lines),
                 priority=60.0
                 + importance
                 + urgency
-                + min(10.0, (first_seen - cutoff) / 3600.0),
-                occurred_at=datetime.fromtimestamp(first_seen, tz=UTC),
+                    + min(10.0, (newest_seen - cutoff) / 3600.0),
+                occurred_at=datetime.fromtimestamp(newest_seen, tz=UTC),
                 importance=importance,
                 urgency=urgency,
                 evidence=evidence,
-                urgent=urgency >= 5.0 and evidence >= 2.0,
+                urgent=urgent,
+                timely=timely,
+                topic_key=topic_key,
             )
         )
-    return out
+    return sorted(out, key=lambda item: item.priority, reverse=True)
 
 
 def project_candidates(
@@ -546,6 +791,8 @@ def select_candidates(
     for candidate in candidates:
         if not config.enabled(candidate.source_type):
             continue
+        if candidate.source_type == SOURCE_NEWS and not candidate.timely:
+            continue
         if candidate.source_key in pushed_keys:
             continue
         cooldown = config.cooldown_hours(candidate.source_type)
@@ -580,6 +827,138 @@ def select_candidates(
     return eligible[:limit]
 
 
+def _is_active_hours(
+    now: datetime,
+    *,
+    active_hours_start: str,
+    active_hours_end: str,
+    timezone_name: str,
+) -> bool:
+    try:
+        start_h, start_m = (int(part) for part in active_hours_start.split(":"))
+        end_h, end_m = (int(part) for part in active_hours_end.split(":"))
+    except (AttributeError, TypeError, ValueError):
+        return True
+    local_now = now.astimezone(_resolve_timezone(timezone_name))
+    current = local_now.time().replace(second=0, microsecond=0)
+    return clock_time(start_h, start_m) <= current < clock_time(end_h, end_m)
+
+
+def _local_day_start(now: datetime, timezone_name: str) -> int:
+    local_now = now.astimezone(_resolve_timezone(timezone_name))
+    start = datetime.combine(
+        local_now.date(), clock_time(0, 0), tzinfo=local_now.tzinfo
+    )
+    return int(start.timestamp())
+
+
+def _topic_from_push_key(source_key: str) -> str:
+    parts = source_key.split(":")
+    if len(parts) >= 4 and parts[0] == "news":
+        return parts[2]
+    return ""
+
+
+def select_timely_news(
+    candidates: Sequence[ProactiveCandidate],
+    *,
+    config: ProactiveSourceConfig,
+    pushed_keys: set[str],
+    recent_pushes: Sequence[Mapping[str, Any]],
+    now: datetime,
+    timezone_name: str = "UTC",
+    active_hours_start: str = "09:00",
+    active_hours_end: str = "22:00",
+    urgent_only: bool = False,
+    daily_limit: int = NEWS_DAILY_LIMIT,
+) -> list[ProactiveCandidate]:
+    """Select one timely interest or conversation-followup candidate."""
+    if not config.news_enabled and not config.enabled(SOURCE_FOLLOWUP):
+        return []
+    now_ts = int(now.timestamp())
+    day_start = _local_day_start(now, timezone_name)
+    news_pushes = [
+        row
+        for row in recent_pushes
+        if str(row.get("source_type") or "") == SOURCE_NEWS
+    ]
+    timely_pushes = [
+        row
+        for row in recent_pushes
+        if str(row.get("source_type") or "") in {SOURCE_NEWS, SOURCE_FOLLOWUP}
+    ]
+    daily_count = sum(
+        1 for row in timely_pushes if int(row.get("pushed_at") or 0) >= day_start
+    )
+    if daily_count >= daily_limit:
+        return []
+    last_any = max(
+        (int(row.get("pushed_at") or 0) for row in recent_pushes),
+        default=0,
+    )
+    if last_any and now_ts - last_any < NEWS_MIN_INTERVAL_MINUTES * 60:
+        return []
+    in_active_hours = _is_active_hours(
+        now,
+        active_hours_start=active_hours_start,
+        active_hours_end=active_hours_end,
+        timezone_name=timezone_name,
+    )
+    cooldown_seconds = max(0, int(config.news_cooldown_hours)) * 3600
+    urgent_candidates: list[ProactiveCandidate] = []
+    normal_candidates: list[ProactiveCandidate] = []
+    for candidate in candidates:
+        if candidate.source_type not in {SOURCE_NEWS, SOURCE_FOLLOWUP}:
+            continue
+        if not config.enabled(candidate.source_type):
+            continue
+        if candidate.source_type == SOURCE_NEWS and not candidate.timely:
+            continue
+        if candidate.source_key in pushed_keys:
+            continue
+        if candidate.source_type == SOURCE_FOLLOWUP:
+            if candidate.urgent:
+                urgent_candidates.append(candidate)
+            continue
+        topic_key = candidate.topic_key or _topic_from_push_key(candidate.source_key)
+        last_topic = max(
+            (
+                int(row.get("pushed_at") or 0)
+                for row in news_pushes
+                if _topic_from_push_key(str(row.get("source_key") or "")) == topic_key
+            ),
+            default=0,
+        )
+        if candidate.urgent:
+            urgent_candidates.append(candidate)
+            continue
+        if urgent_only or not in_active_hours:
+            continue
+        seen_at = (
+            int(candidate.occurred_at.timestamp()) if candidate.occurred_at else now_ts
+        )
+        if now_ts - seen_at < NEWS_BATCH_DELAY_MINUTES * 60:
+            continue
+        if last_topic and now_ts - last_topic < cooldown_seconds:
+            continue
+        normal_candidates.append(candidate)
+    for pool in (urgent_candidates, normal_candidates):
+        pool.sort(
+            key=lambda item: (
+                item.urgency,
+                item.importance,
+                item.priority,
+                item.occurred_at.timestamp() if item.occurred_at else 0,
+            ),
+            reverse=True,
+        )
+    if urgent_candidates:
+        return urgent_candidates[:1]
+    if urgent_only:
+        return []
+    return normal_candidates[:1]
+
+
 def format_candidates_for_prompt(
     candidates: Sequence[ProactiveCandidate],
     *,
@@ -588,18 +967,20 @@ def format_candidates_for_prompt(
     labels = (
         {
             SOURCE_MILESTONE: "里程碑",
-            SOURCE_NEWS: "关注新闻",
+            SOURCE_NEWS: "兴趣简报",
             SOURCE_CARE: "生活关心",
             SOURCE_DIARY: "日记成长",
             SOURCE_PROJECT: "项目推进",
+            SOURCE_FOLLOWUP: "对话跟进",
         }
         if locale == "zh"
         else {
             SOURCE_MILESTONE: "Milestone",
-            SOURCE_NEWS: "Tracked news",
+            SOURCE_NEWS: "Interest briefing",
             SOURCE_CARE: "Life care",
             SOURCE_DIARY: "Diary growth",
             SOURCE_PROJECT: "Project pulse",
+            SOURCE_FOLLOWUP: "Conversation follow-up",
         }
     )
     blocks: list[str] = []

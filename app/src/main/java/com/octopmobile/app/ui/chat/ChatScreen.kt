@@ -4205,6 +4205,7 @@ private fun MessageBubble(
         entities.flatMap { PartsCodec.decode(json, it.partsJson) }
     }
     val isUser = entities.first().role == ROLE_USER
+    val isProactive = entities.any(::isProactiveMessage)
     val streaming = entities.any { it.status == MessageStatus.STREAMING }
     // 失败 / 中断按「组里有没有」判断 —— 这一轮被拆成多条行，状态可能落在其中任意一条上。
     val failed = entities.firstOrNull { it.status == MessageStatus.FAILED }
@@ -4231,10 +4232,10 @@ private fun MessageBubble(
     // 气泡宽度上限跟着系统字号走（spec §12「大字体」、§19 第 22 条）：默认字号下仍是 340dp，
     // 字号放大后要是不放宽，一条正文会被挤成又窄又高的一列。最终宽度仍受所在行的屏宽约束。
     val bubbleMaxWidth = BUBBLE_MAX_WIDTH * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val bubbleColor = if (isUser) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
+    val bubbleColor = when {
+        isUser -> MaterialTheme.colorScheme.primary
+        isProactive -> MaterialTheme.colorScheme.secondaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val bubbleContentColor = if (isUser) Color.White else LocalContentColor.current
 
@@ -4265,7 +4266,16 @@ private fun MessageBubble(
                     Text(text = "…", style = MaterialTheme.typography.bodyMedium)
                 }
 
-                if (!isUser) {
+                if (isProactive) {
+                    Text(
+                        text = stringResource(R.string.chat_proactive_message),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+
+                if (!isUser && !isProactive) {
                     RoundOverview(
                         parts = parts.filter {
                             it.type == PartType.REASONING ||
@@ -5082,7 +5092,7 @@ private fun CompactDivider(onOpenMemory: () -> Unit) {
  * 压缩标记与消息混在同一条序列里，LazyColumn 才能统一编号 —— 「回到最新」要滚到的绝对
  * 下标就依赖这个编号（spec §12）。
  */
-private sealed interface ChatRow {
+internal sealed interface ChatRow {
     val key: String
 
     /**
@@ -5113,7 +5123,7 @@ private sealed interface ChatRow {
  * 一个气泡，合并后一轮只出一个「思考过程」折叠区，不会在会话流里出现连续的多段思考过程（spec §11）。
  * 用户消息与压缩标记都会打断分组。
  */
-private fun buildChatRows(
+internal fun buildChatRows(
     messages: List<MessageEntity>,
     markers: List<CompactMarkerEntity>,
 ): List<ChatRow> {
@@ -5133,7 +5143,7 @@ private fun buildChatRows(
             flush()
             rows += ChatRow.Compact(markers[next++].createdAt)
         }
-        if (message.role == ROLE_USER) {
+        if (message.role == ROLE_USER || isProactiveMessage(message)) {
             flush()
             rows += ChatRow.Message(listOf(message))
         } else {
@@ -5144,6 +5154,9 @@ private fun buildChatRows(
     while (next < markers.size) rows += ChatRow.Compact(markers[next++].createdAt)
     return rows
 }
+
+internal fun isProactiveMessage(message: MessageEntity): Boolean =
+    message.role != ROLE_USER && message.id.startsWith("care:")
 
 /**
  * 滚到最后一项的底部，而不是最后一项的顶部。

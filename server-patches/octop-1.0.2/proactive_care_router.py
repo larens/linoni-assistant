@@ -41,7 +41,7 @@ class ProactiveCareConfigBody(BaseModel):
     diary_lookback_days: int = 3
     care_cooldown_hours: int = 24
     milestone_cooldown_hours: int = 24
-    news_cooldown_hours: int = 12
+    news_cooldown_hours: int = 4
     diary_cooldown_hours: int = 48
     project_cooldown_hours: int = 6
 
