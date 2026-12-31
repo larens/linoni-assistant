@@ -5,6 +5,10 @@ import com.octopmobile.app.data.model.PartType
 import com.octopmobile.app.data.model.PartsCodec
 import kotlinx.serialization.json.Json
 
+internal const val LOCAL_USER_PREFIX = "local-user-"
+
+internal fun localUserMessageId(clientMessageId: String): String = LOCAL_USER_PREFIX + clientMessageId
+
 data class ConversationTurn(
     val anchorMessageId: String,
     val messageIds: List<String>,
@@ -77,7 +81,13 @@ internal fun reconcileLocalUserRows(
     val confirmedIds = mutableListOf<String>()
     var awaitingServer = false
     localUsers.forEach { local ->
-        val match = serverEntities.withIndex()
+        val clientMessageId = local.id.removePrefix(LOCAL_USER_PREFIX)
+            .takeIf { local.id.startsWith(LOCAL_USER_PREFIX) }
+        val match = clientMessageId?.let { id ->
+            serverEntities.withIndex().firstOrNull { (_, server) ->
+                server.role == "user" && server.id == id
+            }
+        } ?: serverEntities.withIndex()
             .filter { (_, server) ->
                 server.role == "user" &&
                     server.sortOrder >= local.sortOrder - LOCAL_SEND_MATCH_WINDOW_MS &&

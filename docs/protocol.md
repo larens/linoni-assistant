@@ -497,7 +497,7 @@ Content-Type: application/json
 6. 断线重连后必须重新 `subscribe`，并先读 `turn_status.active` 判断是否还在跑。
 7. 发送时带上 `client_pending_id`（本地 UUID），服务端会在 `steer.*` 帧里回传，用于把本地占位消息对上。
 8. 回合进行中再发送需带 `expected_turn_id`（来自 `turn.started`），否则会被判为 steer 拒绝。
-9. **正常回合不会回显用户消息**：`user` 帧只在 steer 合并时下发（`steer.drained` → `_steer_user_frame`）。客户端必须自己先落一条本地用户行，否则发出去的消息在屏幕上会「消失」直到历史重拉。
+9. **新版本服务端会在回合开始回显 `user` 帧**：发送帧在 `messages[].id` 带客户端消息 id（如 UUID），回显的 `message_id` 会原样带回；客户端仍需先落一条本地用户行避免延迟，但回显命中同 id 时必须跳过，不能再插一条。
 10. **HITL 续跑的流在 SSE 上**（§6.1），不在 WS。要看到确认后的输出，必须消费 `POST …/chat/hitl/resume` 的 `event: chunk` 流。
 11. `tool_call_chunk` 的 `name` 与 `args` 是片段，`index` 才是一条工具调用的身份；`display_name` 是给人看的名字，优先展示它。
 12. **`turn.ended` 里没有「被取消」这个字段**：实到字段只有 `turn_id` / `thread_id` / `failed?` / `hitl_paused?`（`infra/gateway/ws/ws_channel.py:337-342`）。所以「用户按了中止」这条信息只能客户端自己记 —— 收到它那一轮的 `turn.ended` 时据此把本地那一行标成中断，而不是 `done`（spec §19 第 11 条）。

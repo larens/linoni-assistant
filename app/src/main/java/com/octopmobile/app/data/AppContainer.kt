@@ -22,6 +22,7 @@ import com.octopmobile.app.data.repo.ThreadRepository
 import com.octopmobile.app.data.repo.TodayRepository
 import com.octopmobile.app.data.repo.TodayGoalRepository
 import com.octopmobile.app.data.settings.SettingsPreferences
+import com.octopmobile.app.data.voice.VoiceApi
 import com.octopmobile.app.data.ws.ChatSocket
 import com.octopmobile.app.data.ws.DashboardNotificationSocket
 import com.octopmobile.app.data.ws.ThreadPush
@@ -103,6 +104,14 @@ class AppContainer(context: Context) {
             ).also { cachedApi = it }
         }
     }
+
+    fun voiceApi(baseUrl: String): VoiceApi = VoiceApi(
+        baseUrl = baseUrl,
+        client = okHttp.newBuilder()
+            .addInterceptor(AuthInterceptor(securePrefs, baseUrl))
+            .build(),
+        json = json,
+    )
 
     /**
      * 每开一个会话建一条 WS 连接（services 层一个实例同时只服务于一个前台会话）。

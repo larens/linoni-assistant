@@ -75,7 +75,8 @@ import java.util.UUID
  * 三件事在这里合流，都写进同一张 `messages` 表：
  * - **历史**（REST）：进页面时拉一页最近的消息，上滑再往前翻；
  * - **增量**（WS）：`subscribe` 之后收到的 `token` / `reasoning` / 工具事件落到一条本地行上；
- * - **发送**（WS）：`user_turn` 先落本地用户行再发（上游正常回合**不回显**用户消息）。
+ * - **发送**（WS）：`user_turn` 先落本地用户行再发；服务端回显同一个客户端消息 id 时，
+ *   不再重复插入第二条用户气泡。
  *
  * HITL 确认是唯一的例外：它的续跑增量在 `POST …/chat/hitl/resume` 的 **SSE** 上，不推 WS hub，
  * 所以 [resolveHitl] 自己消费那条流，把帧喂进同一个 [apply] 管线（docs/protocol.md §6.1）。
@@ -249,8 +250,9 @@ class ChatRepository(
     /**
      * 发送一轮输入。
      *
-     * 上游正常回合**不回显**用户消息 —— `ws_channel.py:413-425` 是全仓唯一发 `user` 帧的地方，
-     * 只在 steer 合并时触发。所以本地必须先落一条用户行，否则界面上这轮输入会「断头」。
+     * 本地先落一条用户行，避免等待服务端回显时界面「断头」。发送帧同时带上这个客户端
+     * 消息 id，新版本服务端在回合开始时的 `user` 回显会原样带回，[appendEchoedUser]
+     * 据此跳过重复气泡。
      *
      * [targetAgentIds] 是 `@专家`（spec §23.5）要拉进本轮的其它 agent，只有 `user_turn`
      * 帧能带（上游没有按回合切换角色的机制，见 [ClientFrame.UserTurn]）。
@@ -261,12 +263,16 @@ class ChatRepository(
         text: String,
         attachments: List<UploadedAttachment> = emptyList(),
         targetAgentIds: List<String> = emptyList(),
+        reasoningMode: String? = null,
     ): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return true
 
-        appendLocalUser(trimmed, attachments)
-        return deliver(buildUserTurn(trimmed, attachments, targetAgentIds))
+        val clientMessageId = UUID.randomUUID().toString()
+        appendLocalUser(clientMessageId, trimmed, attachments)
+        return deliver(
+            buildUserTurn(trimmed, attachments, targetAgentIds, clientMessageId, reasoningMode),
+        )
     }
 
     /**
@@ -359,14 +365,23 @@ class ChatRepository(
         text: String,
         attachments: List<UploadedAttachment>,
         targetAgentIds: List<String>,
+        clientMessageId: String,
+        reasoningMode: String?,
     ): ClientFrame.UserTurn {
         val pendingId = CLIENT_PENDING_PREFIX + UUID.randomUUID().toString().take(8)
         val targets = targetAgentIds.takeIf { it.isNotEmpty() }
         if (attachments.isEmpty()) {
             return ClientFrame.UserTurn(
                 text = text,
+                messages = listOf(
+                    UserMessage(
+                        id = clientMessageId,
+                        content = listOf(UserContentBlock(type = UserContentBlock.TEXT, text = text)),
+                    ),
+                ),
                 threadId = threadId,
                 targetAgentIds = targets,
+                reasoningMode = reasoningMode,
                 delivery = DELIVERY_AUTO,
                 clientPendingId = pendingId,
             )
@@ -378,16 +393,21 @@ class ChatRepository(
             attachments.forEach { add(it.toBlock()) }
         }
         return ClientFrame.UserTurn(
-            messages = listOf(UserMessage(content = blocks)),
+            messages = listOf(UserMessage(id = clientMessageId, content = blocks)),
             threadId = threadId,
             targetAgentIds = targets,
+            reasoningMode = reasoningMode,
             delivery = DELIVERY_AUTO,
             clientPendingId = pendingId,
         )
     }
 
     /** 本地先落一条用户行，历史回来时会被 [loadHistory] 的占位清理与服务端那条合并。 */
-    private suspend fun appendLocalUser(text: String, attachments: List<UploadedAttachment>) {
+    private suspend fun appendLocalUser(
+        clientMessageId: String,
+        text: String,
+        attachments: List<UploadedAttachment>,
+    ) {
         val parts = buildList {
             if (text.isNotEmpty()) add(Part(type = PartType.TEXT, text = text))
             attachments.forEach {
@@ -396,7 +416,7 @@ class ChatRepository(
         }
         if (parts.isEmpty()) return
         messageDao.upsertStreaming(
-            id = LOCAL_PREFIX + "user-" + UUID.randomUUID(),
+            id = localUserMessageId(clientMessageId),
             threadId = threadId,
             turnId = null,
             role = ROLE_USER,
@@ -531,7 +551,7 @@ class ChatRepository(
     /**
      * 服务端历史页回来时，只删已经能对应上的本地用户行。
      *
-     * 正常回合服务端不回显用户消息，所以“本地有一行用户消息”并不代表“服务端已经落库”。
+     * 本地有一行用户消息并不代表“服务端已经落库”。
      * 如果用户刚发送就切走再回来，最新一页可能还是旧的；这时整批清理会把刚发出的提问
      * 和仍在等待的回复占位一起抹掉。这里以服务端用户消息为锚点：
      * - 找到同内容的服务端用户行：删掉本地这份重复；
@@ -960,15 +980,24 @@ class ChatRepository(
     }
 
     /**
-     * 服务端回显的用户消息（可能是网页端发的）。字段只有 `content`，按纯文本块落一行。
-     * 带 `message_id` 时会与稍后历史里的同 id 行合并（`@Upsert`），不会重复。
+     * 服务端回显的用户消息。每个回合开始时都会回显；带 `message_id` 时与本地乐观行
+     * 或稍后历史里的同 id 行合并，不再重复插入一条气泡。
      */
     private suspend fun appendEchoedUser(event: ServerEvent.UserEcho) {
         val text = event.content
         if (text.isNullOrEmpty()) return
+        val messageId = event.messageId?.takeIf { it.isNotBlank() }
+        if (messageId != null) {
+            if (
+                messageDao.find(localUserMessageId(messageId)) != null ||
+                    messageDao.find(messageId) != null
+            ) {
+                return
+            }
+        }
         val sortOrder = nextSortOrder()
         messageDao.upsertStreaming(
-            id = event.messageId ?: (LOCAL_PREFIX + "user-" + sortOrder),
+            id = messageId ?: (LOCAL_USER_PREFIX + sortOrder),
             threadId = threadId,
             turnId = null,
             role = ROLE_USER,

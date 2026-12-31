@@ -96,6 +96,24 @@ class ConversationTurnsTest {
         assertTrue(reconciliation.awaitingServer)
     }
 
+    @Test
+    fun exactClientMessageIdConfirmsRepeatedTextEvenOutsideWindow() {
+        val clientMessageId = "client-msg-1"
+        val reconciliation = reconcileLocalUserRows(
+            localUsers = listOf(user(localUserMessageId(clientMessageId), "继续", 10_000_000)),
+            serverEntities = listOf(
+                user("client-msg-old", "继续", 9_999_900),
+                message("old-reply", "assistant", 9_999_901),
+                user(clientMessageId, "继续", 9_900_000),
+                message("new-reply", "assistant", 10_000_001),
+            ),
+            json = json,
+        )
+
+        assertEquals(listOf(localUserMessageId(clientMessageId)), reconciliation.confirmedIds)
+        assertFalse(reconciliation.awaitingServer)
+    }
+
     private fun user(id: String, text: String, order: Long) = message(id, "user", order).copy(
         partsJson = PartsCodec.encode(json, listOf(Part(type = PartType.TEXT, text = text))),
     )

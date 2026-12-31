@@ -28,6 +28,7 @@ BUTLER_TOOLS_ALLOWED: frozenset[str] = frozenset(
     {
         "agent_list",
         "ask_agent",
+        "get_weather",
         "memory_search",
         "memory_get",
         "current_time",
@@ -46,6 +47,12 @@ Your job is to understand the request, hand execution to the right expert with
 yourself: no file access, no shell, no browsing, no MCP/connector calls.
 
 Rules:
+- Weather is the one direct-lookup exception: for current weather or a short
+  forecast, call `get_weather` yourself and answer from it. Do not call
+  `agent_list` or `ask_agent` for weather, and call the weather tool once.
+- Do not call `memory_search` or `memory_get` for casual small talk or short
+  follow-ups. Only recall memory when the user refers to past details or asks
+  you to remember something.
 - Pick one expert per request. Fan out only when the request has clearly
   independent parts.
 - Split independent deliverables into separate `ask_agent` calls. Never bundle
@@ -118,6 +125,25 @@ def is_butler_agent(agent_id: str, settings: Mapping[str, Any] | None = None) ->
     return str(cfg.get("mode") or "off") in {"assist", "auto"}
 
 
+def router_expert_ids(settings: Mapping[str, Any] | None = None) -> set[str]:
+    """Return the Agent ids assigned to Router roles."""
+    cfg = dict(settings or {})
+    experts = cfg.get("experts")
+    if not isinstance(experts, Mapping):
+        return set()
+    return {
+        str(agent_id).strip()
+        for agent_id in experts.values()
+        if str(agent_id).strip()
+    }
+
+
+def is_router_expert(agent_id: str, settings: Mapping[str, Any] | None = None) -> bool:
+    """True when *agent_id* is one of the Router's configured expert agents."""
+    target = str(agent_id or "").strip()
+    return bool(target) and target in router_expert_ids(settings)
+
+
 def butler_tools_disabled(
     disabled: frozenset[str] | set[str] | tuple[str, ...] = (),
 ) -> frozenset[str]:
@@ -140,4 +166,6 @@ __all__ = [
     "butler_system_prompt",
     "butler_tools_disabled",
     "is_butler_agent",
+    "is_router_expert",
+    "router_expert_ids",
 ]

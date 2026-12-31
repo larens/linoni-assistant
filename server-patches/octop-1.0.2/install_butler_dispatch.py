@@ -50,6 +50,10 @@ BUTLER_METHODS = '''\
             updates["tools_disabled"] = butler_tools_disabled(
                 frozenset(getattr(cfg, "tools_disabled", ()) or ())
             )
+        if "mcp_server_configs" in _HARNESS_AGENT_CONFIG_FIELDS:
+            updates["mcp_server_configs"] = {}
+        if "mcp_default_servers" in _HARNESS_AGENT_CONFIG_FIELDS:
+            updates["mcp_default_servers"] = None
         if "skills_dir" in _HARNESS_AGENT_CONFIG_FIELDS:
             updates["skills_dir"] = None
         if "tools" in _HARNESS_AGENT_CONFIG_FIELDS:
@@ -60,9 +64,117 @@ BUTLER_METHODS = '''\
 
 '''
 
-OLD_BUTLER_MCP_CLEAR = '''\
+BUTLER_MCP_CLEAR = '''\
         if "mcp_server_configs" in _HARNESS_AGENT_CONFIG_FIELDS:
             updates["mcp_server_configs"] = {}
+        if "mcp_default_servers" in _HARNESS_AGENT_CONFIG_FIELDS:
+            updates["mcp_default_servers"] = None
+'''
+
+MANAGER_SKILLS_FIELDS_ANCHOR = '''\
+        if "skills_dir" in _HARNESS_AGENT_CONFIG_FIELDS:
+'''
+
+MANAGER_OVERLAY_ANCHOR = '''\
+            mcp_server_configs = overlay_stdio_mcp_configs(
+                mcp_server_configs,
+                load_env_file(env_file_path(self._paths.root)),
+            )
+
+        skill_dirs: list[str] = []
+'''
+
+MANAGER_MCP_SCOPE = '''\
+            mcp_server_configs = overlay_stdio_mcp_configs(
+                mcp_server_configs,
+                load_env_file(env_file_path(self._paths.root)),
+            )
+
+            from octop.infra.agents.butler import (
+                butler_settings,
+                is_butler_agent,
+                is_router_expert,
+            )
+
+            _router_settings = butler_settings(
+                getattr(self._repos, "settings_repo", None)
+            )
+            if is_butler_agent(row.agent_id, _router_settings):
+                mcp_server_configs = {}
+            elif is_router_expert(row.agent_id, _router_settings):
+                _allowed_mcp = set(self.default_mcp_servers(row.agent_id))
+                mcp_server_configs = {
+                    name: spec
+                    for name, spec in mcp_server_configs.items()
+                    if name in _allowed_mcp
+                }
+
+        skill_dirs: list[str] = []
+'''
+
+TURN_API_ANCHOR = '''\
+    mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=turn.mcp_servers)
+'''
+
+TURN_API_SCOPE = '''\
+    from octop.infra.agents.butler import (
+        butler_settings,
+        is_butler_agent,
+        is_router_expert,
+    )
+
+    _registry = server.app_runtime.agent_registry
+    _router_settings = butler_settings(
+        getattr(getattr(_registry, "_repos", None), "settings_repo", None)
+    )
+    _turn_mcp_names = turn.mcp_servers
+    if is_butler_agent(agent_id, _router_settings):
+        _turn_mcp_names = []
+    elif is_router_expert(agent_id, _router_settings):
+        _allowed_mcp = list(_registry.default_mcp_servers(agent_id) or [])
+        if turn.mcp_servers is None:
+            _turn_mcp_names = _allowed_mcp
+        else:
+            _allowed_set = set(_allowed_mcp)
+            _turn_mcp_names = [
+                str(name).strip()
+                for name in turn.mcp_servers
+                if str(name).strip() in _allowed_set
+            ]
+    mcp_servers = await validate_chat_mcp_servers(
+        server, user_id=user.id, names=_turn_mcp_names
+    )
+'''
+
+TURN_RESOURCES_SCOPE = '''\
+    from octop.infra.agents.butler import (
+        butler_settings,
+        is_butler_agent,
+        is_router_expert,
+    )
+
+    settings_repo = getattr(
+        getattr(agent_manager, "_repos", None), "settings_repo", None
+    )
+    router_settings = butler_settings(settings_repo)
+    if is_butler_agent(agent_id, router_settings):
+        return None
+    if is_router_expert(agent_id, router_settings):
+        allowed_mcp = [
+            str(name).strip()
+            for name in (agent_manager.default_mcp_servers(agent_id) or [])
+            if str(name).strip()
+        ]
+        if explicit is None:
+            explicit = allowed_mcp
+        else:
+            allowed_set = set(allowed_mcp)
+            explicit = [
+                str(name).strip()
+                for name in explicit
+                if str(name).strip() in allowed_set
+            ]
+        apply_defaults = False
 '''
 
 MIDDLEWARE_ANCHOR = "            OctopUiOffloadMiddleware(),\n        ]\n"
@@ -86,6 +198,18 @@ MCP_BUTLER_ADDITION = '''\
         if is_butler_agent(agent_id, butler_settings(settings_repo)):
             return None
 '''
+
+BUTLER_MCP_GUARD = '''\
+        from octop.infra.agents.butler import butler_settings, is_butler_agent
+
+        settings_repo = getattr(
+            getattr(self._agent_manager, "_repos", None), "settings_repo", None
+        )
+        if is_butler_agent(agent_id, butler_settings(settings_repo)):
+            return None
+'''
+
+TURN_RESOURCES_ANCHOR = "    from octop.infra.agents.teams.service import is_team_agent\n"
 
 MODE_ANCHOR = '''\
         mode, execute_path = self._sync_and_resolve_conversation_mode(
@@ -222,9 +346,20 @@ def patch_manager_source(source: str) -> str:
     method_end = source.find("\n    def ", method_start + 1)
     if method_start >= 0 and method_end > method_start:
         method_source = source[method_start:method_end]
-        repaired_method = method_source.replace(OLD_BUTLER_MCP_CLEAR, "", 1)
-        if repaired_method != method_source:
-            source = source[:method_start] + repaired_method + source[method_end:]
+        if "mcp_server_configs" not in method_source:
+            if MANAGER_SKILLS_FIELDS_ANCHOR not in method_source:
+                raise RuntimeError("Octop 1.0.3 butler config anchor not found")
+            method_source = method_source.replace(
+                MANAGER_SKILLS_FIELDS_ANCHOR,
+                BUTLER_MCP_CLEAR + MANAGER_SKILLS_FIELDS_ANCHOR,
+                1,
+            )
+            source = source[:method_start] + method_source + source[method_end:]
+    if "is_router_expert(row.agent_id, _router_settings)" not in source:
+        if MANAGER_OVERLAY_ANCHOR in source:
+            source = source.replace(MANAGER_OVERLAY_ANCHOR, MANAGER_MCP_SCOPE, 1)
+        elif "overlay_stdio_mcp_configs(" in source:
+            raise RuntimeError("Octop 1.0.3 manager MCP overlay anchor not found")
     if "ButlerToolsMiddleware()" not in source:
         if MIDDLEWARE_ANCHOR not in source:
             raise RuntimeError("Octop 1.0.2 middleware list anchor not found")
@@ -258,6 +393,23 @@ def patch_processor_source(source: str) -> str:
     return source
 
 
+def _patch_resolver_butler_guard(source: str) -> str:
+    marker = "    async def _resolve_turn_mcp_servers("
+    start = source.find(marker)
+    if start < 0:
+        raise RuntimeError("Octop 1.0.3 processor MCP resolver not found")
+    next_def = source.find("\n    async def ", start + len(marker))
+    end = next_def if next_def > 0 else len(source)
+    method = source[start:end]
+    if "is_butler_agent(agent_id, butler_settings(" in method:
+        return source
+    anchor = "        # Team hosts only dispatch — never attach MCP tools.\n"
+    if anchor not in method:
+        raise RuntimeError("Octop 1.0.3 processor MCP resolver anchor not found")
+    patched = method.replace(anchor, BUTLER_MCP_GUARD + anchor, 1)
+    return source[:start] + patched + source[end:]
+
+
 def _patch_processor_103(source: str) -> str:
     if "butler_turn = False" not in source:
         anchor = (
@@ -285,22 +437,27 @@ def _patch_processor_103(source: str) -> str:
             + anchor,
             1,
         )
-    if "is_butler_agent(agent_id, butler_settings(" not in source:
-        anchor = "        # Team hosts only dispatch — never attach MCP tools.\n"
-        if anchor in source:
-            source = source.replace(
-                anchor,
-                "        from octop.infra.agents.butler import butler_settings, is_butler_agent\n"
-                "\n"
-                "        settings_repo = getattr(\n"
-                '            getattr(self._agent_manager, "_repos", None), "settings_repo", None\n'
-                "        )\n"
-                "        if is_butler_agent(agent_id, butler_settings(settings_repo)):\n"
-                "            return None\n"
-                + anchor,
-                1,
-            )
-    return source
+    return _patch_resolver_butler_guard(source)
+
+
+def patch_turn_resources_source(source: str) -> str:
+    if "is_router_expert(agent_id, router_settings)" in source:
+        return source
+    if source.count(TURN_RESOURCES_ANCHOR) != 1:
+        raise RuntimeError("Octop 1.0.3 turn_resources resolver anchor not found")
+    return source.replace(
+        TURN_RESOURCES_ANCHOR,
+        TURN_RESOURCES_ANCHOR + TURN_RESOURCES_SCOPE,
+        1,
+    )
+
+
+def patch_turn_api_source(source: str) -> str:
+    if "is_router_expert(agent_id, _router_settings)" in source:
+        return source
+    if source.count(TURN_API_ANCHOR) != 1:
+        raise RuntimeError("Octop 1.0.3 chat turn MCP anchor not found")
+    return source.replace(TURN_API_ANCHOR, TURN_API_SCOPE, 1)
 
 
 def patch_team_manager_source(source: str) -> str:
@@ -328,6 +485,8 @@ def main() -> None:
     manager_path = site / "infra/agents/manager.py"
     processor_path = site / "infra/gateway/process/processor.py"
     team_path = site / "infra/agents/teams/team_manager.py"
+    turn_resources_path = site / "infra/agents/turn_resources.py"
+    turn_api_path = site / "api/routers/chat/turn.py"
     butler_target = site / "infra/agents/butler.py"
     middleware_target = site / "infra/agents/middleware/butler_tools.py"
 
@@ -336,6 +495,10 @@ def main() -> None:
     shutil.copy2(manager_path, backup / "manager.py")
     shutil.copy2(processor_path, backup / "processor.py")
     shutil.copy2(team_path, backup / "team_manager.py")
+    if turn_resources_path.exists():
+        shutil.copy2(turn_resources_path, backup / "turn_resources.py")
+    if turn_api_path.exists():
+        shutil.copy2(turn_api_path, backup / "turn.py")
 
     shutil.copyfile(PACK_DIR / "butler_policy.py", butler_target)
     shutil.copyfile(PACK_DIR / "butler_tools_middleware.py", middleware_target)
@@ -346,9 +509,25 @@ def main() -> None:
     processor_path.write_text(patch_processor_source(source), encoding="utf-8")
     source = team_path.read_text(encoding="utf-8")
     team_path.write_text(patch_team_manager_source(source), encoding="utf-8")
+    if turn_resources_path.exists():
+        source = turn_resources_path.read_text(encoding="utf-8")
+        turn_resources_path.write_text(
+            patch_turn_resources_source(source),
+            encoding="utf-8",
+        )
+    if turn_api_path.exists():
+        source = turn_api_path.read_text(encoding="utf-8")
+        turn_api_path.write_text(
+            patch_turn_api_source(source),
+            encoding="utf-8",
+        )
     print(processor_path)
     print(manager_path)
     print(team_path)
+    if turn_resources_path.exists():
+        print(turn_resources_path)
+    if turn_api_path.exists():
+        print(turn_api_path)
 
 
 if __name__ == "__main__":

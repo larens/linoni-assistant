@@ -51,9 +51,9 @@ sealed interface ClientFrame {
      * [expectedTurnId] 在「回合进行中再发送」时必填，否则被判定为 steer 拒绝。
      * 本版回合进行中输入框置灰，所以恒为空。
      *
-     * [messages] 只在**带附件**时使用：上游用 content block 里的 `workspace_path` /
-     * `filename` / `media_type` 识别附件（protocol.md §6）。纯文本时只发 [text] ——
-     * 上游 `from_ws_payload` 会把非空 `text` 包成一条 user 消息（`chat/models.py:86-92`）。
+     * [messages] 用来携带客户端消息 id，方便服务端在 `user` 回显里原样返回，避免本地
+     * 乐观消息和回显各占一条气泡。带附件时也靠 content block 里的 `workspace_path` /
+     * `filename` / `media_type` 传递附件（protocol.md §6）。
      *
      * [targetAgentIds] 是 `@专家`（spec §23.5）唯一的服务端抓手：上游字段说明为
      * “Optional agent ids to involve via @mention (same user only)”
@@ -89,6 +89,8 @@ sealed interface ClientFrame {
 /** `user_turn.messages` 里的一条消息（OpenAI 风格）。 */
 @Serializable
 data class UserMessage(
+    /** 客户端消息 id；上游回显 `user` 帧时会放到 `message_id`。 */
+    val id: String? = null,
     val role: String = ROLE_USER,
     val content: List<UserContentBlock> = emptyList(),
 )
