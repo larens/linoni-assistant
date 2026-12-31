@@ -44,7 +44,7 @@ Linoni is not another chat client. The Android client and interaction model are 
 
 | Capability | What you can do on the phone |
 |------------|------------------------------|
-| **Main conversation / Router** | Keep one continuous main conversation per agent; answer simple questions directly, propose a budgeted plan for complex goals, and dispatch approved work to hidden Workers |
+| **Main conversation / Router** | Keep one continuous main conversation per agent; answer simple questions directly, propose a budgeted plan for complex goals, and dispatch approved work to hidden Workers; voice calls are available inside the main conversation |
 | **Tasks and approvals** | Inspect task-level approvals and background progress, receive results back in the main conversation, follow up with the same expert, or reassign before approval; writes bind an action hash and a one-time receipt |
 | **Role cards and experts** | Bind each role to one expert agent behind a read-only MCP allowlist; review role cards and switch experts from the phone |
 | **Calendar and Today** | Collapse calendar events, tasks, health, and followed updates into an attention inbox for what matters now |
@@ -54,7 +54,7 @@ Linoni is not another chat client. The Android client and interaction model are 
 | **Connected apps** | Authorize calendar, usage, contacts, files, location, notifications, SMS, and alarms per source; iOS/Mac follow in phases |
 | **System integration** | Share target, App Shortcuts, deep links, and long-running foreground notifications |
 
-Current mobile version **v4.0.0**: adds a voice-call mode with streaming ASR, sentence-by-sentence TTS playback, barge-in interruption, and local call captions; it also trims the model context window and speeds up weather lookups and routing for noticeably lower first-token latency.
+Current mobile version **v4.0.0**.
 
 ## Architecture
 
@@ -74,7 +74,7 @@ Writes bind an action hash and an idempotent receipt on the server, so a dropped
 
 ## Router mode: one main conversation, many hidden Workers
 
-v3.0.0 keeps the v2.0.0 conversation model: “one continuous main conversation per agent” instead of “one Thread per chat.” Users see a single timeline; Threads remain the internal execution carrier for Workers and are no longer a product object users must understand.
+Each agent has one continuous main conversation, so users face a single timeline; Threads remain the internal execution carrier for Workers and are no longer a product object users must understand.
 
 The Router chooses one of three paths based on the goal and risk:
 
@@ -110,11 +110,12 @@ The Conversations tab opens the stable main conversation for the current agent. 
 - **Background execution**: Tasks run in the background and return as task or plan cards. Failures and retries have explicit states and are never presented as completed.
 - **Task-level approvals**: Side-effect writes get their own approval cards. Multiple tasks can wait at once without reusing Thread HITL to pause the whole main conversation.
 - **Stop a turn**: An active turn can be cancelled when it is no longer useful.
-- **Attachments**: Send files and images, take a photo, record a voice note, or share text, images, and files into Linoni from another app.
+- **Voice calls**: Start a voice call directly from the main conversation with streaming ASR, sentence-by-sentence TTS playback, barge-in interruption, and local captions; voice and text share the same main conversation, so you can keep asking questions or advancing a task during a call.
+- **Attachments**: Send files and images, take a photo, or share text, images, and files into Linoni from another app.
 - **Multiple agents**: Mention an expert as `@ExpertName` to target that expert manually. With butler dispatch enabled, the Router can also select experts from the plan and mark results “Assigned to X.”
 - **Conversation management**: Rename, pin, delete, or bulk-delete conversations. The server remains authoritative while Room keeps a local mirror and streaming state.
 - **Long-running work**: A foreground service keeps a progress notification alive while a turn is running.
-- **System shortcuts**: Open conversations through `octopmobile://thread/...` and use long-press shortcuts for a new task, voice note, or photo.
+- **System shortcuts**: Open conversations through `octopmobile://thread/...` and use long-press shortcuts for a new task or photo.
 
 Conversations are not just chat logs. Tool calls, approvals, and results stay attached to the same traceable conversation; Today cards can return you to the source conversation when follow-up work is needed.
 
@@ -238,7 +239,7 @@ Before installing, confirm three things: Android 8.0+; an HTTPS-reachable Linoni
 
 The app remembers the address and session. The connection page lets you change the instance or enable **Allow plain HTTP** for a trusted intranet (off by default). Settings lets you review role cards and expert bindings, browse artifacts, knowledge bases, and token usage under Content, and sign out.
 
-Long-press the launcher icon to start a new task, record a voice note, or take a photo. When another app shares content to Linoni, choose either **Ask the agent** or **Save to inbox**.
+Long-press the launcher icon to start a new task or take a photo. When another app shares content to Linoni, choose either **Ask the agent** or **Save to inbox**.
 
 ### Optional TWA
 
@@ -328,7 +329,7 @@ Defaults do not enable Worker dispatch, budget enforcement, or real writes. Vali
 | Permission | Purpose | Required |
 |------------|---------|----------|
 | `INTERNET` | Connect to the configured Linoni server | Yes |
-| `RECORD_AUDIO` | Voice input and voice notes | Optional |
+| `RECORD_AUDIO` | Voice calls in the main conversation | Optional |
 | `CAMERA` | Capture a photo as a conversation attachment | Optional |
 | `READ_CALENDAR` | Read the system calendar into Today | Optional |
 | `READ_CONTACTS` | Sync recently updated contacts for lookup | Optional |
