@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -204,6 +205,7 @@ import com.octopmobile.app.data.remote.dto.RoleCardDto
 import com.octopmobile.app.data.remote.dto.TaskApprovalDto
 import com.octopmobile.app.data.remote.dto.HitlDecision
 import com.octopmobile.app.data.repo.ConversationTurn
+import com.octopmobile.app.data.voice.VoiceConversationController
 import com.octopmobile.app.data.ws.ChatSocket
 import com.octopmobile.app.service.TurnService
 import com.octopmobile.app.ui.AppActions
@@ -416,6 +418,11 @@ fun ChatScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> if (granted) launchCamera() }
 
+    var voiceOpen by remember { mutableStateOf(false) }
+    val voicePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> if (granted) voiceOpen = true }
+
     var pendingArtifactDownload by remember { mutableStateOf<ChatArtifact?>(null) }
     val artifactStoragePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -478,6 +485,20 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val voiceBaseUrl = viewModel.serverBaseUrl
+    val voiceController = remember(voiceOpen, voiceBaseUrl, scope) {
+        if (!voiceOpen || voiceBaseUrl == null) {
+            null
+        } else {
+            VoiceConversationController(
+                scope = scope,
+                context = context,
+                api = container.voiceApi(voiceBaseUrl),
+                sendText = { text -> viewModel.send(text, reasoningMode = "disabled") },
+                cancelTurn = { viewModel.cancel() },
+            )
+        }
+    }
     val density = LocalDensity.current
     val imeInsetPx = WindowInsets.ime.getBottom(density)
     val navBarsInsetPx = WindowInsets.navigationBars.getBottom(density)
@@ -830,7 +851,42 @@ fun ChatScreen(
                 statusBusy = chatWorkStatusBusy,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
+
+            IconButton(
+                onClick = {
+                    hideKeyboard()
+                    if (hasPermission(context, Manifest.permission.RECORD_AUDIO)) {
+                        voiceOpen = true
+                    } else {
+                        voicePermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 8.dp, end = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Call,
+                    contentDescription = stringResource(R.string.voice_call),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
         }
+    }
+
+    if (voiceOpen && ready && voiceController != null) {
+        VoiceConversationOverlay(
+            assistantName = rememberAssistantName(),
+            messages = messages,
+            turnActive = turnActive,
+            hitlPending = pending != null,
+            json = container.json,
+            controller = voiceController,
+            onClose = {
+                voiceOpen = false
+                viewModel.restoreTextReasoningMode()
+            },
+        )
     }
 
     if (artifactsOpen) {

@@ -155,6 +155,7 @@ class ChatViewModel(
     private var mainConversationRepository: MainConversationRepository? = null
     private var threadRepository: ThreadRepository? = null
     private var baseUrl: String? = null
+    val serverBaseUrl: String? get() = baseUrl
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var latestPageSyncJob: Job? = null
     private var firstPageLoaded = false
@@ -712,7 +713,7 @@ class ChatViewModel(
      *
      * 不再从正文里解析 `@专家`：专家选择由 Router 根据任务内容分发。
      */
-    fun send(text: String) {
+    fun send(text: String, reasoningMode: String? = null) {
         val repo = repository ?: return
         val files = _attachments.value
         if (text.isBlank() && files.isEmpty()) return
@@ -725,7 +726,7 @@ class ChatViewModel(
                 if (!bindDraftIfNeeded(repo)) return@launch
                 _attachments.value = emptyList()
                 _notice.value = null
-                val queued = !repo.sendTurn(text, files)
+                val queued = !repo.sendTurn(text, files, reasoningMode = reasoningMode)
                 loadFirstPage()
                 if (queued) _notice.value = ChatNotice.Queued
             }
@@ -735,7 +736,9 @@ class ChatViewModel(
         _attachments.value = emptyList()
         _notice.value = null
         viewModelScope.launch {
-            if (!repo.sendTurn(text, files)) _notice.value = ChatNotice.Queued
+            if (!repo.sendTurn(text, files, reasoningMode = reasoningMode)) {
+                _notice.value = ChatNotice.Queued
+            }
         }
     }
 
@@ -1148,6 +1151,15 @@ class ChatViewModel(
 
                 is ApiResult.Failure -> _notice.value = ChatNotice.Failure(result.error)
             }
+        }
+    }
+
+    /** 语音通话结束后恢复文字会话的思考模式。 */
+    fun restoreTextReasoningMode() {
+        val repo = threadRepository ?: return
+        if (repository?.isDraft == true) return
+        viewModelScope.launch {
+            repo.setReasoningMode(threadId, "enabled")
         }
     }
 

@@ -1159,4 +1159,32 @@
     <string name="proactive_care_saved">已保存，新的频率会立即生效。</string>
     <string name="proactive_care_saving">保存中…</string>
     <string name="proactive_care_save">保存设置</string>
+
+    <string name="voice_call">语音通话</string>
+    <string name="voice_call_title">语音通话</string>
+    <string name="voice_starting">正在连接语音…</string>
+    <string name="voice_listening">正在听</string>
+    <string name="voice_transcribing">正在识别…</string>
+    <string name="voice_thinking">正在思考…</string>
+    <string name="voice_speaking">正在回答，可直接说话打断</string>
+    <string name="voice_interrupting">正在停止上一轮…</string>
+    <string name="voice_stopped">通话已结束</string>
+    <string name="voice_muted">已静音</string>
+    <string name="voice_muted_hint">已静音，点击麦克风恢复聆听</string>
+    <string name="voice_mute">静音</string>
+    <string name="voice_unmute">取消静音</string>
+    <string name="voice_interrupt">打断</string>
+    <string name="voice_end">结束通话</string>
+    <string name="voice_switch_text">切到文字</string>
+    <string name="voice_talk_hint">说话或点击打断</string>
+    <string name="voice_ai_note">内容由 AI 生成</string>
+    <string name="voice_hitl_paused">需要你确认后才能继续，请切到文字处理。</string>
+    <string name="voice_hitl_action">切到文字处理</string>
+    <string name="voice_no_speech">没听清，请再说一遍。</string>
+    <string name="voice_asr_failed">识别失败，请再说一遍。</string>
+    <string name="voice_error_unavailable">语音服务暂不可用，请切到文字继续。</string>
+    <string name="voice_error_audio">麦克风不可用，请切到文字继续。</string>
+    <string name="voice_error_generic">语音模式出现问题，请切到文字继续。</string>
+    <string name="voice_error_tts">当前语音合成格式暂不支持，文字回答已保留。</string>
+    <string name="voice_error_turn_stuck">上一轮未停止，可点击打断重试。</string>
 </resources>

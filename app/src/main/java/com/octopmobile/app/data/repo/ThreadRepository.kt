@@ -182,6 +182,14 @@ class ThreadRepository(
             }
         }
 
+    /** 改当前会话思考模式（`PATCH reasoning_mode`）。 */
+    suspend fun setReasoningMode(threadId: String, mode: String?): ApiResult<Unit> =
+        if (isDraftId(threadId)) {
+            ApiResult.Ok(Unit)
+        } else {
+            api.patchThread(agentId, threadId, RenameThreadBody(reasoningMode = mode))
+        }
+
     /** 拉当前账号可见的模型列表，供移动端输入区选择。 */
     suspend fun resolvedModels(): ApiResult<List<ResolvedModelDto>> = api.resolvedModels()
 
