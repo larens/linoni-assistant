@@ -6,7 +6,7 @@
 把「说目标 → 出计划 → 批准 → 后台执行 → 结果回到会话」收进一条时间线。
 
 [![GitHub stars](https://img.shields.io/github/stars/larens/linoni-assistant?style=social)](https://github.com/larens/linoni-assistant/stargazers)
-[![version](https://img.shields.io/badge/version-3.1.4-2563eb)](https://github.com/larens/linoni-assistant/releases)
+[![version](https://img.shields.io/badge/version-4.0.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
 [![platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84)](#快速开始)
 [![license](https://img.shields.io/badge/license-MIT-111827)](LICENSE)
 
@@ -54,7 +54,7 @@ Linoni 不是又一个聊天客户端。Android 客户端和交互由 Linoni 自
 | **连接应用** | 按来源授权系统日历、使用时间、通讯录、文件、位置、通知、短信和闹钟；iOS/Mac 分期接入 |
 | **系统集成** | 分享入口、App Shortcuts、深链和长任务前台通知 |
 
-当前移动端版本 **v3.1.4**：兴趣简报改为按紧急度和关注度及时发到主会话，普通变化先聚合同主题；Today 同批变化合并为聚合卡，主动消息设置同步新的默认频率；支持按 GitHub Release 关注项目更新，并会结合近期对话主动跟进未闭环事项。
+当前移动端版本 **v4.0.0**：新增语音通话模式，支持流式 ASR 识别、逐句 TTS 播报和语音打断，通话内容从本地回显；同时压缩模型上下文窗口并优化天气查询与调度链路，显著降低首字等待时间。
 
 ## 系统架构
 
@@ -224,7 +224,7 @@ Linoni 由 **Android 客户端 + 自托管服务端** 两部分组成。只装 A
 
 装之前确认三件事：Android 8.0+；有一个 HTTPS 可访问的 Linoni 服务端；接受登录的是你自己的实例，而不是公共托管服务。
 
-1. 从 [Releases](https://github.com/larens/linoni-assistant/releases) 下载最新 `Linoni.apk`（当前 v3.1.4）。
+1. 从 [Releases](https://github.com/larens/linoni-assistant/releases) 下载最新 `Linoni.apk`（当前 v4.0.0）。
 2. 安装 APK；首次安装可能需要允许“安装未知来源应用”。
 3. 填入 Linoni 服务端地址，例如 `https://linoni.example.com`，然后连接并登录。
    - 会自动补全 `https://` 并去掉尾部 `/`

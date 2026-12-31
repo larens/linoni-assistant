@@ -6,7 +6,7 @@
 One timeline for goal → plan → approval → background execution → result.
 
 [![GitHub stars](https://img.shields.io/github/stars/larens/linoni-assistant?style=social)](https://github.com/larens/linoni-assistant/stargazers)
-[![version](https://img.shields.io/badge/version-3.1.4-2563eb)](https://github.com/larens/linoni-assistant/releases)
+[![version](https://img.shields.io/badge/version-4.0.0-2563eb)](https://github.com/larens/linoni-assistant/releases)
 [![platform](https://img.shields.io/badge/platform-Android%208.0%2B-3ddc84)](#quick-start)
 [![license](https://img.shields.io/badge/license-MIT-111827)](LICENSE)
 
@@ -54,7 +54,7 @@ Linoni is not another chat client. The Android client and interaction model are 
 | **Connected apps** | Authorize calendar, usage, contacts, files, location, notifications, SMS, and alarms per source; iOS/Mac follow in phases |
 | **System integration** | Share target, App Shortcuts, deep links, and long-running foreground notifications |
 
-Current mobile version **v3.1.4**: interest briefings now arrive in the main chat based on urgency and relevance, ordinary updates are grouped first, and Today collapses each batch into one aggregate card; GitHub Releases can be tracked for project updates, and recent conversations are used to proactively follow up on open items.
+Current mobile version **v4.0.0**: adds a voice-call mode with streaming ASR, sentence-by-sentence TTS playback, barge-in interruption, and local call captions; it also trims the model context window and speeds up weather lookups and routing for noticeably lower first-token latency.
 
 ## Architecture
 
@@ -224,7 +224,7 @@ Linoni is an **Android client + self-hosted server**. The APK cannot work on its
 
 Before installing, confirm three things: Android 8.0+; an HTTPS-reachable Linoni server; and that you are signing in to your own instance, not a hosted service.
 
-1. Download the latest `Linoni.apk` from [Releases](https://github.com/larens/linoni-assistant/releases) (currently v3.1.4).
+1. Download the latest `Linoni.apk` from [Releases](https://github.com/larens/linoni-assistant/releases) (currently v4.0.0).
 2. Install it. You may need to allow installation from unknown sources.
 3. Enter your Linoni server address, for example `https://linoni.example.com`, then connect and sign in.
    - `https://` is added automatically and a trailing `/` is removed.
