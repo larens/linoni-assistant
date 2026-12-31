@@ -22,7 +22,7 @@ Linoni is not another chat client. The Android client and interaction model are 
 
 - **Executes, not just chats**: Complex goals first become read-only plans with budgets and dependencies; writes produce task-level approval cards, and approval binds an action hash and a one-time receipt, so a dropped connection or retry cannot execute an approved task twice. Native Compose UI, not a WebView wrapper.
 - **One entry, four surfaces**: Conversations, Today, Tasks, and Memory share one server-side state. Workers and Threads stay in the background; users face a single timeline.
-- **Speaks up when it matters**: Life episodes, milestones, tracked news, and diary growth can become a concrete message at the right time; frequency, active hours, and sources are configurable on the phone.
+- **Speaks up when it matters**: Life episodes, milestones, tracked news, conversation follow-ups, project pulse, diary growth, and Today life signals such as weather, schedule, health & exercise, diet, and reading can become a concrete message at the right time; frequency, active hours, and sources are configurable on the phone.
 - **Your data on your server**: No telemetry. Conversation truth and long-term memory live on the server, and third-party account credentials never enter the Android client.
 
 **Good fit**: Android users and developers who are willing to self-host and want an agent that actually handles calendar, tasks, health, and diaries.
@@ -49,7 +49,7 @@ Linoni is not another chat client. The Android client and interaction model are 
 | **Role cards and experts** | Bind each role to one expert agent behind a read-only MCP allowlist; review role cards and switch experts from the phone |
 | **Calendar and Today** | Collapse calendar events, tasks, health, and followed updates into an attention inbox for what matters now |
 | **Memory and daily diaries** | Review the server-maintained profile, the last seven days of diaries, and lessons distilled from conversations |
-| **Proactive companion** | Send proactive messages based on life episodes, milestones, tracked news, and diary growth, with low/standard/high frequency, active hours, and source controls |
+| **Proactive companion** | Send proactive messages based on life episodes, milestones, tracked news, conversation follow-ups, project pulse, diary growth, and Today life signals, with low/standard/high frequency, active hours, and source controls |
 | **Content and usage** | Review cross-conversation artifacts, server-side token usage, and knowledge-base documents from Settings; break usage down by time range, expert, and model |
 | **Connected apps** | Authorize calendar, usage, contacts, files, location, notifications, SMS, and alarms per source; iOS/Mac follow in phases |
 | **System integration** | Share target, App Shortcuts, deep links, and long-running foreground notifications |
@@ -152,6 +152,8 @@ The app asks the agent to turn that request into a task title, trigger rule, and
 - **Server-side execution**: Linoni schedules the task. Turning off the phone or closing the app does not stop it.
 - **Multiple schedules**: Cron, fixed intervals, one-off times, and connector events are supported.
 - **Results return to Today**: Repeated runs update the same card instead of piling up duplicate results every day.
+- **Silent runs**: When the output starts with a silent marker such as “本次监控静默 / 不推送”, the run is kept in conversation history only — no Today card and no phone push.
+- **Natural-language management**: The main assistant manages cron jobs directly, so pausing, resuming, updating, or deleting a task in conversation no longer gets delegated to an expert that can only manage its own jobs.
 - **Task control plane**: Task cards show queued, reading, gathering, retrying, and failed states. Results return to the main conversation and can follow up with the same Worker.
 - **Plans and reassignment**: Complex read-only goals show the full budget and sub-Worker dependencies first; experts can be reassigned before approval, then the plan runs as approved.
 - **One-time write approval**: Side-effect actions require per-action confirmation. Approval binds the action hash and budget cap; timeouts and uncertain results are not replayed automatically.
@@ -188,20 +190,23 @@ The local data layer also supports four structured memory types: people, project
 
 ## Proactive companion: speak at the right time, not on a timer alone
 
-Proactive messages are not random “you there?” pings. The server gathers four kinds of signals before deciding whether this round is worth interrupting you:
+Proactive messages are not random “you there?” pings. The server gathers multiple kinds of signals before deciding whether this round is worth interrupting you:
 
 - **Life care**: Find a concrete recent episode that deserves follow-up, rather than sending a generic greeting.
 - **Milestones**: Read `notes/纪念日数据库.json` from the workspace, including solar and lunar mappings and lead days. Birthdays, anniversaries, and achievement days surface at the right time.
-- **Tracked news**: Use only interest-monitor results discovered after the baseline, with the original link preserved. The first run establishes a baseline and is never treated as fresh news.
+- **Tracked news**: Use only interest-monitor results discovered after the baseline, with the original link preserved. The first run establishes a baseline and is never treated as fresh news. Pre-release versions such as `alpha / beta / rc / preview` do not trigger urgent pushes, and the same batch is not pushed twice across urgent and normal modes.
+- **Conversation follow-ups**: Find open commitments, unanswered questions, and near-term plans from the last 72 hours of the main conversation and continue them instead of starting a new topic.
+- **Project pulse**: Surface GitHub project cards that still need review or follow-up.
 - **Diary growth**: Pull `growth / open loops` from the daily diary and continue what was left unfinished instead of recapping the whole entry.
+- **Today life signals**: Generate candidates from weather/plan briefings, calendar cards within 24 hours, health and exercise cards, diet analysis cards, and the weekly reading review. Weather is prioritized only for rain, snow, temperature drops, strong wind, air pollution, or notable feels-like changes; every source has its own cooldown.
 
-The server ranks candidates by priority, applies per-source cooldowns, deduplicates what it has already sent, and asks the model only for the final wording. Sent sources are recorded in `proactive_push_log`, so the same item does not keep coming back.
+The server ranks candidates by priority, applies per-source cooldowns, deduplicates what it has already sent, and asks the model only for the final wording. Sent sources are recorded in `proactive_push_log`, so the same item does not keep coming back. Topics that should stay muted can be listed as comma-separated keywords in the server `settings` table under `proactive.muted_keywords`; candidates are filtered before generation.
 
 On the phone, `Settings → Proactive messages` controls the rhythm:
 
 - Enable or disable proactive messages.
 - Low, standard, or high frequency, plus active-hour start and end.
-- Toggles for life care, milestones, tracked news, and diary growth.
+- Toggles for life care, milestones, tracked news, project pulse, and diary growth; weather, schedule, health & exercise, diet, and reading sources are enabled by default on the server with their own cooldowns.
 - Milestone lead days; saved changes take effect immediately.
 
 The loop shares server state with Today, tasks, and memory. It is not a separate notification silo; it continues the conversations, diaries, and followed topics that have already happened.
@@ -290,6 +295,9 @@ python3 install_butler_dispatch.py
 python3 install_router_worker_mcp.py
 python3 install_compaction_memory.py
 python3 configure_router_roles.py
+# Optional: proactive message quality and additional sources
+python3 install_proactive_tuning.py
+python3 install_proactive_life_sources.py
 ```
 
 The patch scripts are idempotent. `configure_router_roles.py` writes the default research/analysis role cards and updates expert prompts; adjust it for your agents and rerun safely. Key Router settings:
